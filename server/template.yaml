@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: NovaBank Serverless Digital Banking Backend (HTTP API, Lambda, DynamoDB, S3)
+Description: NovaBank Serverless Digital Banking Platform (CloudFront + Private S3 + HTTP API + Lambda + DynamoDB)
 
 Parameters:
   StageName:
@@ -17,8 +17,8 @@ Parameters:
     Description: HS256 signing secret for NovaBank JWT tokens (minimum 16 characters)
   AllowedOrigin:
     Type: String
-    Default: '*'
-    Description: Allowed CORS origin for the NovaBank React frontend
+    Default: http://localhost:5173
+    Description: Additional allowed CORS origin (CloudFront HTTPS origin is always included automatically)
 
 Globals:
   Function:
@@ -47,6 +47,7 @@ Resources:
         ThrottlingRateLimit: 100
       CorsConfiguration:
         AllowOrigins:
+          - !Sub https://${FrontendDistribution.DomainName}
           - !Ref AllowedOrigin
         AllowMethods:
           - GET
@@ -150,6 +151,7 @@ Resources:
       CorsConfiguration:
         CorsRules:
           - AllowedOrigins:
+              - !Sub https://${FrontendDistribution.DomainName}
               - !Ref AllowedOrigin
             AllowedMethods:
               - POST
@@ -159,6 +161,89 @@ Resources:
             ExposedHeaders:
               - ETag
             MaxAge: 300
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub novabank-frontend-${AWS::AccountId}-${AWS::Region}-${StageName}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub novabank-frontend-oac-${StageName}
+        Description: Origin Access Control for private NovaBank frontend S3 bucket
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub NovaBank Frontend (${StageName})
+        DefaultRootObject: index.html
+        HttpVersion: http2
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: S3FrontendOrigin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: S3FrontendOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 10
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 10
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipalReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}
 
   AuthRegisterFunction:
     Type: AWS::Serverless::Function
@@ -383,6 +468,15 @@ Resources:
             Method: GET
 
 Outputs:
+  FrontendUrl:
+    Description: CloudFront HTTPS URL for the NovaBank React frontend
+    Value: !Sub https://${FrontendDistribution.DomainName}
+  FrontendBucketName:
+    Description: Private S3 bucket hosting frontend dist assets
+    Value: !Ref FrontendBucket
+  CloudFrontDistributionId:
+    Description: CloudFront distribution ID for cache invalidation
+    Value: !Ref FrontendDistribution
   ApiUrl:
     Description: API Gateway HTTP API endpoint URL
     Value: !Sub https://${NovaBankHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
