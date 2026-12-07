@@ -1,0 +1,360 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: NovaBank Serverless Digital Banking Backend (HTTP API, Lambda, DynamoDB, S3)
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+  JwtSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: HS256 signing secret for NovaBank JWT tokens (minimum 16 characters)
+  AllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: Allowed CORS origin for the NovaBank React frontend
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    Timeout: 10
+    MemorySize: 256
+    CodeUri: .
+    Environment:
+      Variables:
+        USERS_TABLE: !Ref UsersTable
+        ACCOUNTS_TABLE: !Ref AccountsTable
+        TRANSACTIONS_TABLE: !Ref TransactionsTable
+        KYC_BUCKET: !Ref KycBucket
+        JWT_SECRET: !Ref JwtSecret
+        JWT_EXPIRES_IN: 8h
+
+Resources:
+  NovaBankHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        MaxAge: 600
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub novabank-users-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: mobile
+          AttributeType: S
+      KeySchema:
+        - AttributeName: mobile
+          KeyType: HASH
+
+  AccountsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub novabank-accounts-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: accountId
+          AttributeType: S
+        - AttributeName: mobile
+          AttributeType: S
+      KeySchema:
+        - AttributeName: accountId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: mobile-index
+          KeySchema:
+            - AttributeName: mobile
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  TransactionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub novabank-transactions-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: transactionId
+          AttributeType: S
+        - AttributeName: accountId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: transactionId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: accountId-createdAt-index
+          KeySchema:
+            - AttributeName: accountId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  KycBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub novabank-kyc-${AWS::AccountId}-${AWS::Region}-${StageName}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AllowedOrigin
+            AllowedMethods:
+              - PUT
+            AllowedHeaders:
+              - Content-Type
+              - Content-Length
+              - x-amz-server-side-encryption
+            MaxAge: 300
+
+  AuthRegisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/auth.register
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+      Events:
+        RegisterRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /auth/register
+            Method: POST
+
+  AuthLoginFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/auth.login
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsersTable
+      Events:
+        LoginRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /auth/login
+            Method: POST
+
+  CreateAccountFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/accounts.createAccount
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TransactionsTable
+      Events:
+        CreateAccountRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts
+            Method: POST
+
+  GetAccountFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/accounts.getAccountById
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AccountsTable
+      Events:
+        GetAccountRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts/{id}
+            Method: GET
+
+  UpdateAccountFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/accounts.updateAccount
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+      Events:
+        UpdateAccountRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts/{id}
+            Method: PUT
+
+  ListAccountsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/accounts.listAccounts
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AccountsTable
+      Events:
+        ListAccountsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts
+            Method: GET
+
+  DepositFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/transactions.deposit
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TransactionsTable
+      Events:
+        DepositRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /transactions/deposit
+            Method: POST
+
+  WithdrawFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/transactions.withdraw
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TransactionsTable
+      Events:
+        WithdrawRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /transactions/withdraw
+            Method: POST
+
+  ListTransactionsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/transactions.listTransactions
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AccountsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref TransactionsTable
+      Events:
+        ListTransactionsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /transactions
+            Method: GET
+
+  FreezeAccountFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/admin.freezeAccount
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+      Events:
+        FreezeRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts/{id}/freeze
+            Method: POST
+
+  UnfreezeAccountFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/admin.unfreezeAccount
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AccountsTable
+      Events:
+        UnfreezeRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts/{id}/unfreeze
+            Method: POST
+
+  PresignedUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/uploads.createPresignedUrl
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AccountsTable
+        - S3WritePolicy:
+            BucketName: !Ref KycBucket
+      Events:
+        PresignRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /upload/presigned-url
+            Method: POST
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway HTTP API endpoint URL
+    Value: !Sub https://${NovaBankHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+  UsersTableName:
+    Value: !Ref UsersTable
+  AccountsTableName:
+    Value: !Ref AccountsTable
+  TransactionsTableName:
+    Value: !Ref TransactionsTable
+  KycBucketName:
+    Value: !Ref KycBucket
