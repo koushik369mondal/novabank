@@ -17,6 +17,7 @@ import {
   validateCreateAccountBody,
   validateUpdateAccountBody,
 } from '../lib/validation.js';
+import { verifyUploadedObjectMetadata } from './uploads.js';
 
 function assertAccountAccess(account, claims, { allowAdmin = true } = {}) {
   if (!account) {
@@ -198,12 +199,17 @@ export const updateAccount = withHandler(async (event) => {
   const account = existingRes?.Item;
   assertAccountAccess(account, claims, { allowAdmin: false });
 
-  if (updates.kyc && !updates.kyc.s3Key.startsWith(`kyc/${account.mobile}/`)) {
-    throw new HttpError(
-      403,
-      'INVALID_S3_KEY',
-      'Uploaded KYC document key does not belong to this account.'
-    );
+  let verifiedKycMeta = null;
+  if (updates.kyc) {
+    const expectedPrefix = `kyc/${account.mobile}/${account.accountId}/`;
+    if (!updates.kyc.s3Key.startsWith(expectedPrefix)) {
+      throw new HttpError(
+        403,
+        'INVALID_S3_KEY',
+        'Uploaded KYC document key does not belong to this account.'
+      );
+    }
+    verifiedKycMeta = await verifyUploadedObjectMetadata({ s3Key: updates.kyc.s3Key });
   }
 
   const accountSets = ['updatedAt = :now'];
@@ -226,6 +232,8 @@ export const updateAccount = withHandler(async (event) => {
       docNumber: maskDocNumber(updates.kyc.docNumber),
       s3Key: updates.kyc.s3Key,
       fileName: updates.kyc.fileName,
+      contentType: verifiedKycMeta.contentType,
+      fileSize: verifiedKycMeta.contentLength,
       uploadedAt: now,
     };
   }

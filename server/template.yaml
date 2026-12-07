@@ -56,6 +56,7 @@ Resources:
         AllowHeaders:
           - Authorization
           - Content-Type
+          - Accept
         MaxAge: 600
 
   UsersTable:
@@ -137,6 +138,9 @@ Resources:
         IgnorePublicAcls: true
         BlockPublicPolicy: true
         RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -148,11 +152,12 @@ Resources:
           - AllowedOrigins:
               - !Ref AllowedOrigin
             AllowedMethods:
-              - PUT
+              - POST
+              - GET
             AllowedHeaders:
-              - Content-Type
-              - Content-Length
-              - x-amz-server-side-encryption
+              - '*'
+            ExposedHeaders:
+              - ETag
             MaxAge: 300
 
   AuthRegisterFunction:
@@ -228,6 +233,11 @@ Resources:
             TableName: !Ref UsersTable
         - DynamoDBCrudPolicy:
             TableName: !Ref AccountsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${KycBucket.Arn}/kyc/*
       Events:
         UpdateAccountRoute:
           Type: HttpApi
@@ -339,8 +349,11 @@ Resources:
       Policies:
         - DynamoDBReadPolicy:
             TableName: !Ref AccountsTable
-        - S3WritePolicy:
-            BucketName: !Ref KycBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub ${KycBucket.Arn}/kyc/*
       Events:
         PresignRoute:
           Type: HttpApi
@@ -348,6 +361,26 @@ Resources:
             ApiId: !Ref NovaBankHttpApi
             Path: /upload/presigned-url
             Method: POST
+
+  GetKycDocumentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/uploads.getDocumentDownloadUrl
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref AccountsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${KycBucket.Arn}/kyc/*
+      Events:
+        GetKycDocRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NovaBankHttpApi
+            Path: /accounts/{id}/kyc/download
+            Method: GET
 
 Outputs:
   ApiUrl:

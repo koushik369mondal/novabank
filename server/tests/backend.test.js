@@ -19,7 +19,7 @@ import {
 } from '../src/handlers/accounts.js';
 import { deposit, listTransactions, withdraw } from '../src/handlers/transactions.js';
 import { freezeAccount, unfreezeAccount } from '../src/handlers/admin.js';
-import { createPresignedUrl, setPresignerForTests } from '../src/handlers/uploads.js';
+import { createPresignedUrl, setS3AdapterForTests } from '../src/handlers/uploads.js';
 
 function createInMemoryDynamoClient() {
   const tables = {
@@ -200,7 +200,14 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
   beforeEach(() => {
     mockDb = createInMemoryDynamoClient();
     setDocClientForTests(mockDb);
-    setPresignerForTests(async (cmd) => `https://s3.mock/${cmd.input.Bucket}/${cmd.input.Key}`);
+    setS3AdapterForTests({
+      createPresignedPost: async ({ Bucket, Key, Fields }) => ({
+        url: `https://${Bucket}.s3.amazonaws.com/`,
+        fields: { ...Fields, key: Key },
+      }),
+      headObject: async () => ({ ContentType: 'application/pdf', ContentLength: 512000 }),
+      getDownloadSignedUrl: async ({ Bucket, Key }) => `https://${Bucket}.s3.amazonaws.com/${Key}?sig=ok`,
+    });
   });
 
   it('1 & 2. User registration, login, and duplicate mobile prevention via conditional write', async () => {
@@ -586,7 +593,7 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
     assert.equal(adminAccs.accounts.length, 2);
   });
 
-  it('enforces private S3 presigned URL rules (PDF/JPG only, <= 2 MB)', async () => {
+  it('enforces private S3 presigned POST rules (PDF/JPG only, <= 2 MB)', async () => {
     const reg = JSON.parse(
       (
         await register(
@@ -594,11 +601,14 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
         )
       ).body
     );
+    const acc = JSON.parse(
+      (await createAccount(eventWith({ token: reg.token, body: { initialDeposit: 100 } }))).body
+    ).account;
 
     const pngRes = await createPresignedUrl(
       eventWith({
         token: reg.token,
-        body: { fileName: 'id.png', contentType: 'image/png', fileSize: 102400 },
+        body: { accountId: acc.accountId, fileName: 'id.png', contentType: 'image/png', fileSize: 102400 },
       })
     );
     assert.equal(pngRes.statusCode, 400);
@@ -607,6 +617,7 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
       eventWith({
         token: reg.token,
         body: {
+          accountId: acc.accountId,
           fileName: 'passport.pdf',
           contentType: 'application/pdf',
           fileSize: 2 * 1024 * 1024 + 1,
@@ -619,6 +630,7 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
       eventWith({
         token: reg.token,
         body: {
+          accountId: acc.accountId,
           fileName: 'passport.pdf',
           contentType: 'application/pdf',
           fileSize: 1024 * 500,
@@ -626,6 +638,8 @@ describe('NovaBank AWS Serverless Backend — Complete 12-Scenario QA', () => {
       })
     );
     assert.equal(pdfRes.statusCode, 200);
-    assert.ok(JSON.parse(pdfRes.body).s3Key.startsWith('kyc/9855667788/'));
+    const pdfBody = JSON.parse(pdfRes.body);
+    assert.equal(pdfBody.method, 'POST');
+    assert.ok(pdfBody.s3Key.startsWith(`kyc/9855667788/${acc.accountId}/`));
   });
 });

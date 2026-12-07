@@ -9,6 +9,29 @@ export const ALLOWED_UPLOAD_TYPES = {
   'image/jpeg': 'jpg',
 };
 
+export const ALLOWED_DOC_TYPES = [
+  'Passport',
+  'Driver License',
+  'National ID',
+  'Tax ID',
+];
+
+function normalizeContentType(rawType) {
+  const ct = String(rawType || '').trim().toLowerCase();
+  return ct === 'image/jpg' ? 'image/jpeg' : ct;
+}
+
+function validateSafeFileName(rawName) {
+  const fileName = String(rawName || '').trim();
+  if (!fileName || fileName.length > 120) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Valid fileName (1–120 chars) is required.');
+  }
+  if (fileName.includes('..') || fileName.includes('/') || fileName.includes('\\') || fileName.includes('\0')) {
+    throw new HttpError(400, 'INVALID_FILENAME', 'fileName contains disallowed path characters.');
+  }
+  return fileName;
+}
+
 const DECIMAL_RE = /^(-)?(\d+)(?:\.(\d+))?$/;
 
 /**
@@ -230,14 +253,33 @@ export function validateUpdateAccountBody(body) {
     const docType = String(body.kyc.docType || '').trim();
     const docNumber = String(body.kyc.docNumber || '').trim();
     const s3Key = String(body.kyc.s3Key || '').trim();
-    const fileName = String(body.kyc.fileName || '').trim();
-    if (!docType || docNumber.length < 5 || !s3Key) {
+    const fileName = validateSafeFileName(body.kyc.fileName);
+
+    if (!ALLOWED_DOC_TYPES.includes(docType)) {
       throw new HttpError(
         400,
         'VALIDATION_ERROR',
-        'KYC requires docType, docNumber (min 5 chars), and uploaded s3Key.'
+        `docType must be one of: ${ALLOWED_DOC_TYPES.join(', ')}.`
       );
     }
+    if (docNumber.length < 5 || docNumber.length > 30 || !/^[A-Za-z0-9\-\s]+$/.test(docNumber)) {
+      throw new HttpError(
+        400,
+        'VALIDATION_ERROR',
+        'docNumber must be 5–30 alphanumeric, space, or hyphen characters.'
+      );
+    }
+    if (!s3Key || s3Key.includes('..') || s3Key.includes('\\')) {
+      throw new HttpError(400, 'INVALID_S3_KEY', 'Invalid s3Key format.');
+    }
+    if (!/\.(pdf|jpe?g)$/i.test(fileName)) {
+      throw new HttpError(
+        400,
+        'UNSUPPORTED_FILE_TYPE',
+        'KYC document fileName must end in .pdf, .jpg, or .jpeg.'
+      );
+    }
+
     updates.kyc = { docType, docNumber, s3Key, fileName };
   }
 
@@ -285,13 +327,18 @@ export function validateFreezeBody(body) {
 }
 
 export function validatePresignedUploadBody(body) {
-  const fileName = String(body.fileName || '').trim();
-  const contentType = String(body.contentType || '').trim().toLowerCase();
+  const fileName = validateSafeFileName(body.fileName);
+  const contentType = normalizeContentType(body.contentType);
   const fileSize = Number(body.fileSize);
   const accountId = body.accountId ? String(body.accountId).trim() : null;
+  const docType = body.docType ? String(body.docType).trim() : null;
 
-  if (!fileName || fileName.length > 120) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Valid fileName is required.');
+  if (docType && !ALLOWED_DOC_TYPES.includes(docType)) {
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      `docType must be one of: ${ALLOWED_DOC_TYPES.join(', ')}.`
+    );
   }
 
   const ext = ALLOWED_UPLOAD_TYPES[contentType];
@@ -299,7 +346,7 @@ export function validatePresignedUploadBody(body) {
     throw new HttpError(
       400,
       'UNSUPPORTED_FILE_TYPE',
-      'Only PDF (application/pdf) and JPG (image/jpeg) files are permitted.'
+      'Only PDF (application/pdf) and JPEG/JPG (image/jpeg) files are permitted.'
     );
   }
 
@@ -323,5 +370,5 @@ export function validatePresignedUploadBody(body) {
     );
   }
 
-  return { fileName, contentType, fileSize, ext, accountId };
+  return { fileName, contentType, fileSize, ext, accountId, docType };
 }
