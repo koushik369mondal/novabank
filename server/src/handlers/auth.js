@@ -1,8 +1,11 @@
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { hashPassword, signAuthToken, verifyPassword } from '../lib/auth.js';
-import { getDocClient, getTableNames } from '../lib/db.js';
+import { getDocClient, getTableNames, nextIsoTimestamp } from '../lib/db.js';
 import { HttpError, json, parseJsonBody, withHandler } from '../lib/http.js';
 import { validateLoginBody, validateRegisterBody } from '../lib/validation.js';
+
+const DUMMY_SCRYPT_HASH =
+  'scrypt$00112233445566778899aabbccddeeff$' + '00'.repeat(64);
 
 function sanitizeUser(user) {
   if (!user) return null;
@@ -16,7 +19,7 @@ export const register = withHandler(async (event) => {
 
   const db = getDocClient();
   const { usersTable } = getTableNames();
-  const now = new Date().toISOString();
+  const now = nextIsoTimestamp();
   const passwordHash = await hashPassword(password);
 
   // Public self-registration always assigns 'user' to prevent role escalation.
@@ -75,6 +78,8 @@ export const login = withHandler(async (event) => {
 
   const user = res?.Item;
   if (!user) {
+    // Run dummy scrypt verification to avoid leaking registered mobiles via response timing.
+    await verifyPassword(password, DUMMY_SCRYPT_HASH);
     throw new HttpError(401, 'INVALID_CREDENTIALS', 'Invalid mobile number or password.');
   }
 

@@ -5,7 +5,7 @@ import {
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { authenticate } from '../lib/auth.js';
-import { generateId, getDocClient, getTableNames } from '../lib/db.js';
+import { generateId, getDocClient, getTableNames, nextIsoTimestamp } from '../lib/db.js';
 import { HttpError, json, parseJsonBody, withHandler } from '../lib/http.js';
 import { validateTransactionBody } from '../lib/validation.js';
 
@@ -13,8 +13,12 @@ function assertCanTransact(account, claims) {
   if (!account) {
     throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Bank account not found.');
   }
-  if (claims.role !== 'admin' && account.mobile !== claims.mobile) {
-    throw new HttpError(403, 'FORBIDDEN', 'You are not authorized to transact on this account.');
+  if (account.mobile !== claims.mobile) {
+    throw new HttpError(
+      403,
+      'FORBIDDEN',
+      'Only the account owner can initiate deposits or withdrawals.'
+    );
   }
   if (account.status === 'Frozen') {
     throw new HttpError(
@@ -57,7 +61,7 @@ export const deposit = withHandler(async (event) => {
     throw new HttpError(400, 'BALANCE_OVERFLOW', 'Balance limit exceeded.');
   }
 
-  const now = new Date().toISOString();
+  const now = nextIsoTimestamp();
   const transactionItem = {
     transactionId: generateId('TXN'),
     accountId: account.accountId,
@@ -82,13 +86,14 @@ export const deposit = withHandler(async (event) => {
               Key: { accountId },
               UpdateExpression: 'SET balancePaise = balancePaise + :amt, updatedAt = :now',
               ConditionExpression:
-                'attribute_exists(accountId) AND #status = :active AND balancePaise = :expectedBalance',
+                'attribute_exists(accountId) AND mobile = :ownerMobile AND #status = :active AND balancePaise = :expectedBalance',
               ExpressionAttributeNames: {
                 '#status': 'status',
               },
               ExpressionAttributeValues: {
                 ':amt': amountPaise,
                 ':now': now,
+                ':ownerMobile': claims.mobile,
                 ':active': 'Active',
                 ':expectedBalance': currentBalancePaise,
               },
@@ -159,7 +164,7 @@ export const withdraw = withHandler(async (event) => {
   }
 
   const nextBalancePaise = currentBalancePaise - amountPaise;
-  const now = new Date().toISOString();
+  const now = nextIsoTimestamp();
   const transactionItem = {
     transactionId: generateId('TXN'),
     accountId: account.accountId,
@@ -184,13 +189,14 @@ export const withdraw = withHandler(async (event) => {
               Key: { accountId },
               UpdateExpression: 'SET balancePaise = balancePaise - :amt, updatedAt = :now',
               ConditionExpression:
-                'attribute_exists(accountId) AND #status = :active AND balancePaise = :expectedBalance AND balancePaise >= :amt',
+                'attribute_exists(accountId) AND mobile = :ownerMobile AND #status = :active AND balancePaise = :expectedBalance AND balancePaise >= :amt',
               ExpressionAttributeNames: {
                 '#status': 'status',
               },
               ExpressionAttributeValues: {
                 ':amt': amountPaise,
                 ':now': now,
+                ':ownerMobile': claims.mobile,
                 ':active': 'Active',
                 ':expectedBalance': currentBalancePaise,
               },
@@ -284,6 +290,9 @@ export const listTransactions = withHandler(async (event) => {
     );
   }
 
+  if (query.mobile && claims.role === 'admin') {
+    items = items.filter((t) => t.mobile === query.mobile);
+  }
   if (query.type && ['Deposit', 'Withdrawal'].includes(query.type)) {
     items = items.filter((t) => t.type === query.type);
   }
@@ -292,12 +301,27 @@ export const listTransactions = withHandler(async (event) => {
   }
   if (query.search) {
     const q = String(query.search).trim().toLowerCase();
-    items = items.filter(
-      (t) =>
+    items = items.filter((t) => {
+      const amountDecimal = Number.isSafeInteger(t.amountPaise)
+        ? (t.amountPaise / 100).toFixed(2)
+        : '';
+      return (
         (t.transactionId || '').toLowerCase().includes(q) ||
         (t.remarks || '').toLowerCase().includes(q) ||
-        (t.mode || '').toLowerCase().includes(q)
-    );
+        (t.mode || '').toLowerCase().includes(q) ||
+        (t.accountNumber || '').toLowerCase().includes(q) ||
+        (t.mobile || '').includes(q) ||
+        amountDecimal.includes(q)
+      );
+    });
+  }
+
+  if (query.sortOrder === 'oldest') {
+    items.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  } else if (query.sortOrder === 'amount_desc') {
+    items.sort((a, b) => Number(b.amountPaise) - Number(a.amountPaise));
+  } else if (query.sortOrder === 'amount_asc') {
+    items.sort((a, b) => Number(a.amountPaise) - Number(b.amountPaise));
   }
 
   const totalItems = items.length;

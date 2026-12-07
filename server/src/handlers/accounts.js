@@ -10,6 +10,7 @@ import {
   generateId,
   getDocClient,
   getTableNames,
+  nextIsoTimestamp,
 } from '../lib/db.js';
 import { HttpError, json, parseJsonBody, withHandler } from '../lib/http.js';
 import {
@@ -17,11 +18,13 @@ import {
   validateUpdateAccountBody,
 } from '../lib/validation.js';
 
-function assertAccountAccess(account, claims) {
+function assertAccountAccess(account, claims, { allowAdmin = true } = {}) {
   if (!account) {
     throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Bank account not found.');
   }
-  if (claims.role !== 'admin' && account.mobile !== claims.mobile) {
+  const isOwner = account.mobile === claims.mobile;
+  const isAdminAllowed = allowAdmin && claims.role === 'admin';
+  if (!isOwner && !isAdminAllowed) {
     throw new HttpError(403, 'FORBIDDEN', 'You are not authorized to access this account.');
   }
 }
@@ -41,7 +44,7 @@ export const createAccount = withHandler(async (event) => {
 
   const db = getDocClient();
   const { usersTable, accountsTable, transactionsTable } = getTableNames();
-  const now = new Date().toISOString();
+  const now = nextIsoTimestamp();
 
   const userRes = await db.send(
     new GetCommand({
@@ -184,7 +187,7 @@ export const updateAccount = withHandler(async (event) => {
 
   const db = getDocClient();
   const { usersTable, accountsTable } = getTableNames();
-  const now = new Date().toISOString();
+  const now = nextIsoTimestamp();
 
   const existingRes = await db.send(
     new GetCommand({
@@ -193,7 +196,7 @@ export const updateAccount = withHandler(async (event) => {
     })
   );
   const account = existingRes?.Item;
-  assertAccountAccess(account, claims);
+  assertAccountAccess(account, claims, { allowAdmin: false });
 
   if (updates.kyc && !updates.kyc.s3Key.startsWith(`kyc/${account.mobile}/`)) {
     throw new HttpError(
@@ -311,7 +314,32 @@ export const listAccounts = withHandler(async (event) => {
   if (query.mobile) {
     items = items.filter((a) => a.mobile === query.mobile);
   }
+  if (query.search) {
+    const q = String(query.search).trim().toLowerCase();
+    items = items.filter(
+      (a) =>
+        (a.accountNumber || '').toLowerCase().includes(q) ||
+        (a.holderName || '').toLowerCase().includes(q) ||
+        (a.mobile || '').includes(q)
+    );
+  }
 
   items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return json(200, { accounts: items });
+
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+  const page = Math.max(1, Number(query.page) || 1);
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * limit;
+
+  return json(200, {
+    accounts: items.slice(start, start + limit),
+    pagination: {
+      page: safePage,
+      limit,
+      totalItems,
+      totalPages,
+    },
+  });
 });

@@ -28,8 +28,16 @@ export function getTableNames() {
   };
 }
 
+let lastTimestampMs = 0;
+
+export function nextIsoTimestamp() {
+  const now = Date.now();
+  lastTimestampMs = now > lastTimestampMs ? now : lastTimestampMs + 1;
+  return new Date(lastTimestampMs).toISOString();
+}
+
 export function generateId(prefix) {
-  const uuid = crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase();
+  const uuid = crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
   return `${prefix}-${uuid}`;
 }
 

@@ -182,6 +182,17 @@ export function validateCreateAccountBody(body) {
 }
 
 export function validateUpdateAccountBody(body) {
+  const forbiddenFields = ['accountId', 'mobile', 'balancePaise', 'balance', 'status', 'role'];
+  for (const field of forbiddenFields) {
+    if (body[field] !== undefined) {
+      throw new HttpError(
+        400,
+        'IMMUTABLE_FIELD',
+        `Field "${field}" cannot be modified via this endpoint.`
+      );
+    }
+  }
+
   const updates = {};
 
   if (body.name !== undefined || body.fullName !== undefined) {
