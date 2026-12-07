@@ -17,12 +17,10 @@ export function EditAccountForm({ onNotify }) {
   const [nickname, setNickname] = useState(primaryAccount?.nickname || '');
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
+  const [localSuccess, setLocalSuccess] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setSubmitError('');
-
+  const validateForm = () => {
     const nextErrors = {};
     const nameErr = validateFullName(fullName);
     const mobileErr = validateMobile(mobile);
@@ -32,22 +30,40 @@ export function EditAccountForm({ onNotify }) {
     if (mobileErr) nextErrors.mobile = mobileErr;
     if (emailErr) nextErrors.email = emailErr;
 
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      return;
+    if (primaryAccount && nickname.trim().length > 40) {
+      nextErrors.nickname = 'Account nickname must be 40 characters or fewer.';
+    } else if (primaryAccount && nickname.trim().length > 0 && nickname.trim().length < 2) {
+      nextErrors.nickname = 'Account nickname must be at least 2 characters.';
     }
+
+    if (address.trim().length > 160) {
+      nextErrors.address = 'Address must be 160 characters or fewer.';
+    }
+
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+    setLocalSuccess('');
+
+    if (!validateForm()) return;
 
     setLoading(true);
     try {
       await bankService.updateAccountDetails(user.id, primaryAccount?.id || '', {
-        fullName,
-        mobile,
-        email,
-        address,
-        nickname,
+        fullName: fullName.trim(),
+        mobile: mobile.trim(),
+        email: email.trim(),
+        address: address.trim(),
+        nickname: nickname.trim(),
       });
       await refreshOverview();
-      onNotify?.('Account holder details updated successfully.');
+      const msg = 'Account holder details updated successfully.';
+      setLocalSuccess(msg);
+      onNotify?.({ type: 'success', message: msg });
     } catch (err) {
       setSubmitError(err.message || 'Unable to save profile updates.');
     } finally {
@@ -60,9 +76,12 @@ export function EditAccountForm({ onNotify }) {
       title="Edit Account Details"
       subtitle="Update your registered contact information and primary account label"
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         {submitError && (
           <Alert type="error" message={submitError} onClose={() => setSubmitError('')} />
+        )}
+        {localSuccess && (
+          <Alert type="success" message={localSuccess} onClose={() => setLocalSuccess('')} />
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -74,6 +93,8 @@ export function EditAccountForm({ onNotify }) {
             error={errors.fullName}
             onChange={(e) => {
               setFullName(e.target.value);
+              setSubmitError('');
+              setLocalSuccess('');
               if (errors.fullName) setErrors((p) => ({ ...p, fullName: '' }));
             }}
           />
@@ -81,11 +102,16 @@ export function EditAccountForm({ onNotify }) {
           <Input
             id="edit-mobile"
             label="Mobile Number"
+            type="tel"
+            inputMode="numeric"
             icon={Phone}
+            hint="Unique per NovaBank profile (10 digits)"
             value={mobile}
             error={errors.mobile}
             onChange={(e) => {
               setMobile(e.target.value);
+              setSubmitError('');
+              setLocalSuccess('');
               if (errors.mobile) setErrors((p) => ({ ...p, mobile: '' }));
             }}
           />
@@ -100,18 +126,27 @@ export function EditAccountForm({ onNotify }) {
             error={errors.email}
             onChange={(e) => {
               setEmail(e.target.value);
+              setSubmitError('');
+              setLocalSuccess('');
               if (errors.email) setErrors((p) => ({ ...p, email: '' }));
             }}
           />
 
           <Input
             id="edit-nickname"
-            label="Primary Account Nickname"
-            placeholder="Primary Everyday Account"
+            label="Account Nickname"
+            placeholder={primaryAccount ? 'Primary Everyday Account' : 'Create an account first'}
             icon={Tag}
+            maxLength={40}
             disabled={!primaryAccount}
             value={nickname}
-            onChange={(e) => setNickname(e.target.value)}
+            error={errors.nickname}
+            onChange={(e) => {
+              setNickname(e.target.value);
+              setSubmitError('');
+              setLocalSuccess('');
+              if (errors.nickname) setErrors((p) => ({ ...p, nickname: '' }));
+            }}
           />
         </div>
 
@@ -120,8 +155,15 @@ export function EditAccountForm({ onNotify }) {
           label="Residential / Mailing Address"
           placeholder="Street, City, State, Postal Code"
           icon={MapPin}
+          maxLength={160}
           value={address}
-          onChange={(e) => setAddress(e.target.value)}
+          error={errors.address}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            setSubmitError('');
+            setLocalSuccess('');
+            if (errors.address) setErrors((p) => ({ ...p, address: '' }));
+          }}
         />
 
         <div className="flex justify-end pt-1">

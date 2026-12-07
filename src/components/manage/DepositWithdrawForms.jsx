@@ -10,6 +10,8 @@ import { Card } from '../ui/Card';
 import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 
+const QUICK_AMOUNTS = [100, 250, 500, 1000];
+
 function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOverview, onNotify }) {
   const isDeposit = kind === 'deposit';
   const [accountId, setAccountId] = useState(primaryAccount?.id || '');
@@ -17,20 +19,54 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
   const [mode, setMode] = useState(isDeposit ? 'Instant Transfer' : 'Bank Withdrawal');
   const [remarks, setRemarks] = useState('');
   const [fieldError, setFieldError] = useState('');
+  const [remarksError, setRemarksError] = useState('');
   const [submitError, setSubmitError] = useState('');
+  const [lastTransaction, setLastTransaction] = useState(null);
   const [loading, setLoading] = useState(false);
 
   const targetAccount =
     accounts.find((a) => a.id === accountId) || primaryAccount || accounts[0] || null;
   const activeAccountId = targetAccount?.id || '';
   const isFrozen = targetAccount?.status === 'Frozen';
+  const inputsDisabled = !targetAccount || isFrozen || loading;
+
+  const trimmedAmount = String(amount).trim();
+  const numericAmount = Number(trimmedAmount);
+  const hasValidPreview =
+    trimmedAmount !== '' && Number.isFinite(numericAmount) && numericAmount > 0 && targetAccount;
+  const projectedBalance = hasValidPreview
+    ? isDeposit
+      ? targetAccount.balance + numericAmount
+      : targetAccount.balance - numericAmount
+    : null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSubmitError('');
+    setFieldError('');
+    setRemarksError('');
 
     if (!targetAccount) {
       setSubmitError('Create a bank account above before making transactions.');
+      return;
+    }
+
+    if (isFrozen) {
+      setSubmitError(
+        `Account ${targetAccount.accountNumber} is frozen. Deposits and withdrawals are disabled.`
+      );
+      return;
+    }
+
+    if (trimmedAmount !== '' && !/^\d+(\.\d{1,2})?$/.test(trimmedAmount)) {
+      setFieldError('Enter a valid positive amount with up to 2 decimal places.');
+      return;
+    }
+
+    if (!isDeposit && Number.isFinite(numericAmount) && numericAmount > targetAccount.balance) {
+      setFieldError(
+        `Insufficient Funds: available balance is ${formatCurrency(targetAccount.balance)}.`
+      );
       return;
     }
 
@@ -44,13 +80,18 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
       return;
     }
 
+    if (remarks.trim().length > 120) {
+      setRemarksError('Reference / remarks must be 120 characters or fewer.');
+      return;
+    }
+
     setLoading(true);
     try {
       const payload = {
         accountId: targetAccount.id,
-        amount: Number(amount),
+        amount: Number(numericAmount.toFixed(2)),
         mode,
-        remarks,
+        remarks: remarks.trim(),
       };
       const res = isDeposit
         ? await bankService.deposit(userId, payload)
@@ -59,9 +100,19 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
       await refreshOverview();
       setAmount('');
       setRemarks('');
-      onNotify?.(
-        `${isDeposit ? 'Deposited' : 'Withdrew'} ${formatCurrency(payload.amount)} (${res.transaction.id}).`
-      );
+      setLastTransaction({
+        id: res.transaction.id,
+        amount: payload.amount,
+        balanceAfter: res.transaction.balanceAfter,
+        mode: res.transaction.mode,
+      });
+
+      const feedbackMsg = `${isDeposit ? 'Deposited' : 'Withdrew'} ${formatCurrency(
+        payload.amount
+      )} via ${res.transaction.mode} (${res.transaction.id}). New balance: ${formatCurrency(
+        res.transaction.balanceAfter
+      )}.`;
+      onNotify?.({ type: 'success', message: feedbackMsg });
     } catch (err) {
       setSubmitError(err.message || 'Transaction failed.');
     } finally {
@@ -78,15 +129,30 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
           : 'Open an account to transact'
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         {submitError && (
           <Alert type="error" message={submitError} onClose={() => setSubmitError('')} />
         )}
+
+        {lastTransaction && !submitError && (
+          <Alert
+            type="success"
+            title={isDeposit ? 'Deposit Confirmed' : 'Withdrawal Confirmed'}
+            message={`Ref ${lastTransaction.id} • ${formatCurrency(
+              lastTransaction.amount
+            )} processed. Updated balance: ${formatCurrency(lastTransaction.balanceAfter)}.`}
+            onClose={() => setLastTransaction(null)}
+          />
+        )}
+
         {isFrozen && (
           <Alert
             type="warning"
-            title="Account Frozen"
-            message={targetAccount.freezeReason || 'Operations paused by administrator.'}
+            title="Account Frozen — Transactions Blocked"
+            message={
+              targetAccount.freezeReason ||
+              'Deposits and withdrawals are suspended until an administrator unfreezes this account.'
+            }
           />
         )}
 
@@ -94,8 +160,13 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
           id={`${kind}-account`}
           label="Select Account"
           value={activeAccountId}
-          disabled={accounts.length === 0}
-          onChange={(e) => setAccountId(e.target.value)}
+          disabled={accounts.length === 0 || loading}
+          onChange={(e) => {
+            setAccountId(e.target.value);
+            setFieldError('');
+            setSubmitError('');
+            setLastTransaction(null);
+          }}
           options={
             accounts.length > 0
               ? accounts.map((acc) => ({
@@ -106,27 +177,63 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
           }
         />
 
-        <Input
-          id={`${kind}-amount`}
-          label="Amount (USD)"
-          type="number"
-          step="0.01"
-          min="1"
-          placeholder="0.00"
-          icon={DollarSign}
-          value={amount}
-          error={fieldError}
-          disabled={accounts.length === 0}
-          onChange={(e) => {
-            setAmount(e.target.value);
-            if (fieldError) setFieldError('');
-          }}
-        />
+        <div>
+          <Input
+            id={`${kind}-amount`}
+            label="Amount (USD)"
+            type="number"
+            step="0.01"
+            min="1"
+            placeholder="0.00"
+            icon={DollarSign}
+            value={amount}
+            error={fieldError}
+            disabled={inputsDisabled}
+            onChange={(e) => {
+              setAmount(e.target.value);
+              setSubmitError('');
+              if (fieldError) setFieldError('');
+            }}
+          />
+
+          <div className="flex flex-wrap gap-2 mt-2">
+            {QUICK_AMOUNTS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                disabled={inputsDisabled}
+                onClick={() => {
+                  setAmount(String(preset));
+                  setFieldError('');
+                  setSubmitError('');
+                }}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-navy-900 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                {isDeposit ? '+' : ''}${preset}
+              </button>
+            ))}
+            {!isDeposit && targetAccount && targetAccount.balance > 0 && (
+              <button
+                type="button"
+                disabled={inputsDisabled}
+                onClick={() => {
+                  setAmount(String(Math.min(250000, targetAccount.balance)));
+                  setFieldError('');
+                  setSubmitError('');
+                }}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                Max Available
+              </button>
+            )}
+          </div>
+        </div>
 
         <Select
           id={`${kind}-mode`}
           label={isDeposit ? 'Deposit Source' : 'Withdrawal Method'}
           value={mode}
+          disabled={inputsDisabled}
           onChange={(e) => setMode(e.target.value)}
           options={
             isDeposit
@@ -146,11 +253,32 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
 
         <Input
           id={`${kind}-remarks`}
-          label="Reference / Remarks"
+          label="Reference / Remarks (Optional)"
           placeholder={isDeposit ? 'e.g. Bonus Savings Deposit' : 'e.g. Monthly Rent Payment'}
+          maxLength={120}
           value={remarks}
-          onChange={(e) => setRemarks(e.target.value)}
+          error={remarksError}
+          disabled={inputsDisabled}
+          onChange={(e) => {
+            setRemarks(e.target.value);
+            if (remarksError) setRemarksError('');
+          }}
         />
+
+        {projectedBalance !== null && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-500">Projected Balance</span>
+            <span
+              className={`font-mono font-bold tabular-nums ${
+                projectedBalance < 0 ? 'text-rose-600' : 'text-navy-900'
+              }`}
+            >
+              {projectedBalance < 0
+                ? 'Insufficient Funds'
+                : formatCurrency(projectedBalance)}
+            </span>
+          </div>
+        )}
 
         <Button
           type="submit"

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { CheckCircle2, FileCheck2, ShieldAlert, UploadCloud } from 'lucide-react';
+import { CheckCircle2, FileCheck2, ShieldAlert, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { bankService } from '../../services/bankService';
 import { formatDateShort } from '../../utils/formatters';
@@ -13,8 +13,12 @@ import { Select } from '../ui/Select';
 const KYC_BADGE = {
   Verified: 'success',
   'Pending Review': 'warning',
+  Rejected: 'danger',
   'Not Submitted': 'neutral',
 };
+
+const ALLOWED_MIME = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+const ALLOWED_EXT = /\.(pdf|png|jpe?g|webp)$/i;
 
 export function IdProofUpload({ onNotify }) {
   const { user, primaryAccount, refreshOverview } = useAuth();
@@ -24,15 +28,25 @@ export function IdProofUpload({ onNotify }) {
   const [selectedFile, setSelectedFile] = useState(null);
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
+  const [localSuccess, setLocalSuccess] = useState('');
   const [loading, setLoading] = useState(false);
 
   const kyc = primaryAccount?.kyc || { status: 'Not Submitted' };
+  const isDisabled = !primaryAccount || loading;
 
   const handleFileChange = (file) => {
-    if (!file) return;
-    const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-    if (!allowed.includes(file.type)) {
+    if (!file || !primaryAccount) return;
+    setSubmitError('');
+    setLocalSuccess('');
+
+    const validMime = ALLOWED_MIME.includes(file.type);
+    const validExt = ALLOWED_EXT.test(file.name || '');
+    if (!validMime && !validExt) {
       setErrors((p) => ({ ...p, file: 'Upload a PDF, PNG, JPG, or WEBP document.' }));
+      return;
+    }
+    if (file.size <= 0) {
+      setErrors((p) => ({ ...p, file: 'Selected file is empty. Choose a valid document.' }));
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -43,33 +57,48 @@ export function IdProofUpload({ onNotify }) {
     setSelectedFile(file);
   };
 
+  const clearSelectedFile = (e) => {
+    e.stopPropagation();
+    setSelectedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const validateForm = () => {
+    const nextErrors = {};
+    const trimmedDoc = docNumber.trim();
+    if (!trimmedDoc || trimmedDoc.length < 5) {
+      nextErrors.docNumber = 'Enter a valid document ID number (at least 5 characters).';
+    } else if (trimmedDoc.length > 30) {
+      nextErrors.docNumber = 'Document ID number must be 30 characters or fewer.';
+    } else if (!/^[A-Za-z0-9\-\s]+$/.test(trimmedDoc)) {
+      nextErrors.docNumber = 'Document number can only contain letters, numbers, spaces, or hyphens.';
+    }
+
+    if (!selectedFile) {
+      nextErrors.file = 'Please attach a scanned copy or photo of your ID document.';
+    }
+
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSubmitError('');
+    setLocalSuccess('');
 
     if (!primaryAccount) {
       setSubmitError('Please create a bank account before submitting ID proof.');
       return;
     }
 
-    const nextErrors = {};
-    if (!docNumber.trim() || docNumber.trim().length < 5) {
-      nextErrors.docNumber = 'Enter a valid document ID number (at least 5 characters).';
-    }
-    if (!selectedFile) {
-      nextErrors.file = 'Please attach a scanned copy or photo of your ID document.';
-    }
-
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      return;
-    }
+    if (!validateForm()) return;
 
     setLoading(true);
     try {
       await bankService.uploadIdProof(user.id, primaryAccount.id, {
         docType,
-        docNumber,
+        docNumber: docNumber.trim(),
         fileName: selectedFile.name,
         fileSize: selectedFile.size,
       });
@@ -77,7 +106,9 @@ export function IdProofUpload({ onNotify }) {
       setDocNumber('');
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
-      onNotify?.('ID proof submitted for KYC verification.');
+      const msg = 'ID proof submitted for KYC verification (status: Pending Review).';
+      setLocalSuccess(msg);
+      onNotify?.({ type: 'success', message: msg });
     } catch (err) {
       setSubmitError(err.message || 'Failed to upload ID proof.');
     } finally {
@@ -100,9 +131,21 @@ export function IdProofUpload({ onNotify }) {
         </Badge>
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        {!primaryAccount && (
+          <Alert
+            type="info"
+            title="Bank Account Required"
+            message="Open your NovaBank account above before uploading KYC identification documents."
+          />
+        )}
+
         {submitError && (
           <Alert type="error" message={submitError} onClose={() => setSubmitError('')} />
+        )}
+
+        {localSuccess && (
+          <Alert type="success" message={localSuccess} onClose={() => setLocalSuccess('')} />
         )}
 
         {kyc.fileName && (
@@ -129,6 +172,7 @@ export function IdProofUpload({ onNotify }) {
             id="kyc-doc-type"
             label="Document Type"
             value={docType}
+            disabled={isDisabled}
             onChange={(e) => setDocType(e.target.value)}
             options={[
               { value: 'Passport', label: 'Passport' },
@@ -141,10 +185,14 @@ export function IdProofUpload({ onNotify }) {
             id="kyc-doc-number"
             label="Document Number"
             placeholder="Enter ID number"
+            maxLength={30}
+            disabled={isDisabled}
             value={docNumber}
             error={errors.docNumber}
             onChange={(e) => {
               setDocNumber(e.target.value);
+              setSubmitError('');
+              setLocalSuccess('');
               if (errors.docNumber) setErrors((p) => ({ ...p, docNumber: '' }));
             }}
           />
@@ -155,32 +203,45 @@ export function IdProofUpload({ onNotify }) {
             Upload Document Scan (PDF, PNG, JPG — max 5 MB)
           </label>
           <div
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => !isDisabled && fileInputRef.current?.click()}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              handleFileChange(e.dataTransfer.files?.[0]);
+              if (!isDisabled) handleFileChange(e.dataTransfer.files?.[0]);
             }}
-            className={`rounded-xl border-2 border-dashed p-5 text-center cursor-pointer transition-colors ${
-              errors.file
-                ? 'border-rose-300 bg-rose-50/40'
-                : 'border-slate-200 hover:border-blue-400 hover:bg-blue-50/30 bg-slate-50/50'
+            className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
+              isDisabled
+                ? 'border-slate-200 bg-slate-100/70 opacity-60 cursor-not-allowed'
+                : errors.file
+                ? 'border-rose-300 bg-rose-50/40 cursor-pointer'
+                : 'border-slate-200 hover:border-blue-400 hover:bg-blue-50/30 bg-slate-50/50 cursor-pointer'
             }`}
           >
             <input
               ref={fileInputRef}
               type="file"
               accept=".pdf,.png,.jpg,.jpeg,.webp"
+              disabled={isDisabled}
               className="hidden"
               onChange={(e) => handleFileChange(e.target.files?.[0])}
             />
             <UploadCloud className="w-7 h-7 text-blue-600 mx-auto mb-2" />
             {selectedFile ? (
-              <div>
-                <p className="text-sm font-semibold text-navy-900">{selectedFile.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {(selectedFile.size / 1024).toFixed(1)} KB &bull; Click to replace
-                </p>
+              <div className="inline-flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+                <div className="text-left">
+                  <p className="text-sm font-semibold text-navy-900">{selectedFile.name}</p>
+                  <p className="text-xs text-slate-500">
+                    {(selectedFile.size / 1024).toFixed(1)} KB &bull; Ready to submit
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearSelectedFile}
+                  aria-label="Remove selected file"
+                  className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             ) : (
               <div>
