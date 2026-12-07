@@ -12,9 +12,17 @@ import { Select } from '../ui/Select';
 
 const QUICK_AMOUNTS = [100, 250, 500, 1000];
 
-export function QuickTransactionModal({ isOpen, mode = 'deposit', onClose, onSuccess }) {
+export function QuickTransactionModal({
+  isOpen,
+  mode = 'deposit',
+  defaultAccountId = '',
+  onClose,
+  onSuccess,
+}) {
   const { user, accounts, primaryAccount, refreshOverview } = useAuth();
-  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState(
+    defaultAccountId || primaryAccount?.id || ''
+  );
   const [amount, setAmount] = useState('');
   const [channel, setChannel] = useState(
     mode === 'deposit' ? 'Instant Transfer' : 'Bank Withdrawal'
@@ -27,6 +35,14 @@ export function QuickTransactionModal({ isOpen, mode = 'deposit', onClose, onSuc
   const isDeposit = mode === 'deposit';
   const activeAccount =
     accounts.find((a) => a.id === selectedAccountId) || primaryAccount || accounts[0] || null;
+
+  const numericAmount = Number(amount);
+  const hasValidPreview = Number.isFinite(numericAmount) && numericAmount > 0 && activeAccount;
+  const projectedBalance = hasValidPreview
+    ? isDeposit
+      ? activeAccount.balance + numericAmount
+      : Math.max(0, activeAccount.balance - numericAmount)
+    : null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -102,8 +118,12 @@ export function QuickTransactionModal({ isOpen, mode = 'deposit', onClose, onSuc
           <Select
             id="modal-account"
             label="Target Account"
-            value={selectedAccountId}
-            onChange={(e) => setSelectedAccountId(e.target.value)}
+            value={activeAccount?.id || ''}
+            onChange={(e) => {
+              setSelectedAccountId(e.target.value);
+              setFieldError('');
+              setSubmitError('');
+            }}
             options={accounts.map((acc) => ({
               value: acc.id,
               label: `${acc.accountNumber} (${acc.accountType}) — ${formatCurrency(acc.balance)}`,
@@ -138,9 +158,21 @@ export function QuickTransactionModal({ isOpen, mode = 'deposit', onClose, onSuc
                 }}
                 className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-navy-900 hover:bg-blue-50 hover:text-blue-700 transition-colors cursor-pointer"
               >
-                +${preset}
+                {isDeposit ? '+' : ''}${preset}
               </button>
             ))}
+            {!isDeposit && activeAccount?.balance > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAmount(String(Math.min(100000, activeAccount.balance)));
+                  setFieldError('');
+                }}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors cursor-pointer"
+              >
+                Max Available
+              </button>
+            )}
           </div>
         </div>
 
@@ -172,6 +204,15 @@ export function QuickTransactionModal({ isOpen, mode = 'deposit', onClose, onSuc
           value={remarks}
           onChange={(e) => setRemarks(e.target.value)}
         />
+
+        {projectedBalance !== null && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-500">Projected Balance After Transaction</span>
+            <span className="font-mono font-bold text-navy-900 tabular-nums">
+              {formatCurrency(projectedBalance)}
+            </span>
+          </div>
+        )}
 
         <div className="pt-2 flex items-center justify-end gap-2.5">
           <Button variant="secondary" onClick={onClose} disabled={loading}>
