@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   GetCommand,
   QueryCommand,
@@ -31,6 +32,74 @@ function assertCanTransact(account, claims) {
   }
 }
 
+function extractIdempotencyKey(event, body) {
+  const headers = event?.headers || {};
+  const raw =
+    headers['idempotency-key'] ||
+    headers['Idempotency-Key'] ||
+    body.idempotencyKey ||
+    '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 128) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Idempotency-Key must be 128 chars or fewer.');
+  }
+  return trimmed;
+}
+
+function deriveIdempotentTxId(mobile, idempotencyKey) {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${mobile}:${idempotencyKey}`)
+    .digest('hex')
+    .slice(0, 16)
+    .toUpperCase();
+  return `TXN-${digest}`;
+}
+
+async function checkIdempotentReplay({
+  db,
+  transactionsTable,
+  accountsTable,
+  transactionId,
+  accountId,
+  type,
+  amountPaise,
+}) {
+  const existingRes = await db.send(
+    new GetCommand({
+      TableName: transactionsTable,
+      Key: { transactionId },
+    })
+  );
+  const existing = existingRes?.Item;
+  if (!existing) return null;
+
+  if (
+    existing.accountId !== accountId ||
+    existing.type !== type ||
+    existing.amountPaise !== amountPaise
+  ) {
+    throw new HttpError(
+      409,
+      'IDEMPOTENCY_CONFLICT',
+      'Idempotency-Key was already used for a different transaction.'
+    );
+  }
+
+  const accRes = await db.send(
+    new GetCommand({
+      TableName: accountsTable,
+      Key: { accountId },
+    })
+  );
+  return {
+    account: accRes?.Item,
+    transaction: existing,
+    idempotentReplay: true,
+  };
+}
+
 export const deposit = withHandler(async (event) => {
   const claims = authenticate(event);
   const body = parseJsonBody(event);
@@ -38,9 +107,29 @@ export const deposit = withHandler(async (event) => {
     body,
     'Instant Transfer'
   );
+  const idempotencyKey = extractIdempotencyKey(event, body);
 
   const db = getDocClient();
   const { accountsTable, transactionsTable } = getTableNames();
+
+  const transactionId = idempotencyKey
+    ? deriveIdempotentTxId(claims.mobile, idempotencyKey)
+    : generateId('TXN');
+
+  if (idempotencyKey) {
+    const replay = await checkIdempotentReplay({
+      db,
+      transactionsTable,
+      accountsTable,
+      transactionId,
+      accountId,
+      type: 'Deposit',
+      amountPaise,
+    });
+    if (replay) {
+      return json(200, replay);
+    }
+  }
 
   const accRes = await db.send(
     new GetCommand({
@@ -63,7 +152,7 @@ export const deposit = withHandler(async (event) => {
 
   const now = nextIsoTimestamp();
   const transactionItem = {
-    transactionId: generateId('TXN'),
+    transactionId,
     accountId: account.accountId,
     mobile: account.mobile,
     accountNumber: account.accountNumber,
@@ -111,6 +200,18 @@ export const deposit = withHandler(async (event) => {
     );
   } catch (err) {
     if (err?.name === 'TransactionCanceledException') {
+      if (idempotencyKey) {
+        const replay = await checkIdempotentReplay({
+          db,
+          transactionsTable,
+          accountsTable,
+          transactionId,
+          accountId,
+          type: 'Deposit',
+          amountPaise,
+        });
+        if (replay) return json(200, replay);
+      }
       throw new HttpError(
         409,
         'TRANSACTION_CONFLICT',
@@ -137,9 +238,29 @@ export const withdraw = withHandler(async (event) => {
     body,
     'Bank Withdrawal'
   );
+  const idempotencyKey = extractIdempotencyKey(event, body);
 
   const db = getDocClient();
   const { accountsTable, transactionsTable } = getTableNames();
+
+  const transactionId = idempotencyKey
+    ? deriveIdempotentTxId(claims.mobile, idempotencyKey)
+    : generateId('TXN');
+
+  if (idempotencyKey) {
+    const replay = await checkIdempotentReplay({
+      db,
+      transactionsTable,
+      accountsTable,
+      transactionId,
+      accountId,
+      type: 'Withdrawal',
+      amountPaise,
+    });
+    if (replay) {
+      return json(200, replay);
+    }
+  }
 
   const accRes = await db.send(
     new GetCommand({
@@ -166,7 +287,7 @@ export const withdraw = withHandler(async (event) => {
   const nextBalancePaise = currentBalancePaise - amountPaise;
   const now = nextIsoTimestamp();
   const transactionItem = {
-    transactionId: generateId('TXN'),
+    transactionId,
     accountId: account.accountId,
     mobile: account.mobile,
     accountNumber: account.accountNumber,
@@ -214,6 +335,18 @@ export const withdraw = withHandler(async (event) => {
     );
   } catch (err) {
     if (err?.name === 'TransactionCanceledException') {
+      if (idempotencyKey) {
+        const replay = await checkIdempotentReplay({
+          db,
+          transactionsTable,
+          accountsTable,
+          transactionId,
+          accountId,
+          type: 'Withdrawal',
+          amountPaise,
+        });
+        if (replay) return json(200, replay);
+      }
       throw new HttpError(
         409,
         'TRANSACTION_CONFLICT',
@@ -232,6 +365,42 @@ export const withdraw = withHandler(async (event) => {
     transaction: transactionItem,
   });
 });
+
+async function queryAllByAccount(db, transactionsTable, accountId) {
+  const items = [];
+  let exclusiveStartKey;
+  do {
+    const res = await db.send(
+      new QueryCommand({
+        TableName: transactionsTable,
+        IndexName: 'accountId-createdAt-index',
+        KeyConditionExpression: 'accountId = :accountId',
+        ExpressionAttributeValues: { ':accountId': accountId },
+        ScanIndexForward: false,
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      })
+    );
+    items.push(...(res?.Items || []));
+    exclusiveStartKey = res?.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return items;
+}
+
+async function scanAllTransactions(db, transactionsTable) {
+  const items = [];
+  let exclusiveStartKey;
+  do {
+    const res = await db.send(
+      new ScanCommand({
+        TableName: transactionsTable,
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      })
+    );
+    items.push(...(res?.Items || []));
+    exclusiveStartKey = res?.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+}
 
 export const listTransactions = withHandler(async (event) => {
   const claims = authenticate(event);
@@ -271,24 +440,9 @@ export const listTransactions = withHandler(async (event) => {
     }
   }
 
-  let items = [];
-  if (targetAccountId) {
-    const txRes = await db.send(
-      new QueryCommand({
-        TableName: transactionsTable,
-        IndexName: 'accountId-createdAt-index',
-        KeyConditionExpression: 'accountId = :accountId',
-        ExpressionAttributeValues: { ':accountId': targetAccountId },
-        ScanIndexForward: false,
-      })
-    );
-    items = txRes?.Items || [];
-  } else {
-    const scanRes = await db.send(new ScanCommand({ TableName: transactionsTable }));
-    items = (scanRes?.Items || []).sort(
-      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
-    );
-  }
+  let items = targetAccountId
+    ? await queryAllByAccount(db, transactionsTable, targetAccountId)
+    : await scanAllTransactions(db, transactionsTable);
 
   if (query.mobile && claims.role === 'admin') {
     items = items.filter((t) => t.mobile === query.mobile);

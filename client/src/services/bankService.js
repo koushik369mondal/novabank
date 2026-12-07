@@ -344,12 +344,21 @@ export const bankService = {
 
   async deposit(userId, payload) {
     if (isMockMode) return mockApi.deposit(userId, payload);
-    const res = await apiClient.post('/transactions/deposit', {
-      accountId: payload.accountId,
-      amountPaise: toPaise(payload.amount),
-      mode: payload.mode,
-      remarks: payload.remarks,
-    });
+    const idempotencyKey =
+      payload.idempotencyKey ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`);
+    const res = await apiClient.post(
+      '/transactions/deposit',
+      {
+        accountId: payload.accountId,
+        amountPaise: toPaise(payload.amount),
+        mode: payload.mode,
+        remarks: payload.remarks,
+      },
+      { headers: { 'Idempotency-Key': idempotencyKey } }
+    );
     return {
       account: normalizeAccount(res?.account),
       transaction: normalizeTransaction(res?.transaction),
@@ -358,12 +367,21 @@ export const bankService = {
 
   async withdraw(userId, payload) {
     if (isMockMode) return mockApi.withdraw(userId, payload);
-    const res = await apiClient.post('/transactions/withdraw', {
-      accountId: payload.accountId,
-      amountPaise: toPaise(payload.amount),
-      mode: payload.mode,
-      remarks: payload.remarks,
-    });
+    const idempotencyKey =
+      payload.idempotencyKey ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`);
+    const res = await apiClient.post(
+      '/transactions/withdraw',
+      {
+        accountId: payload.accountId,
+        amountPaise: toPaise(payload.amount),
+        mode: payload.mode,
+        remarks: payload.remarks,
+      },
+      { headers: { 'Idempotency-Key': idempotencyKey } }
+    );
     return {
       account: normalizeAccount(res?.account),
       transaction: normalizeTransaction(res?.transaction),
