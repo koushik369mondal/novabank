@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, DollarSign } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
+import { addPaise, fromPaise, subtractPaise, toPaise } from '../../services/bankingRules';
 import { bankService } from '../../services/bankService';
 import { formatCurrency } from '../../utils/formatters';
 import { validateAmount } from '../../utils/validators';
@@ -32,13 +33,18 @@ function MoneyActionForm({ kind, accounts, primaryAccount, userId, refreshOvervi
 
   const trimmedAmount = String(amount).trim();
   const numericAmount = Number(trimmedAmount);
-  const hasValidPreview =
-    trimmedAmount !== '' && Number.isFinite(numericAmount) && numericAmount > 0 && targetAccount;
-  const projectedBalance = hasValidPreview
-    ? isDeposit
-      ? targetAccount.balance + numericAmount
-      : targetAccount.balance - numericAmount
-    : null;
+  let projectedBalance = null;
+  if (trimmedAmount !== '' && targetAccount) {
+    try {
+      const amountPaise = toPaise(trimmedAmount, { allowZero: false, allowNegative: false });
+      const balancePaise = toPaise(targetAccount.balance ?? 0, { allowZero: true, allowNegative: false });
+      projectedBalance = fromPaise(
+        isDeposit ? addPaise(balancePaise, amountPaise) : subtractPaise(balancePaise, amountPaise)
+      );
+    } catch {
+      projectedBalance = null;
+    }
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();

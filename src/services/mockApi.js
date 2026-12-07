@@ -1,17 +1,34 @@
+import {
+  addPaise,
+  assertAdminUser,
+  assertSingleAccountPerMobile,
+  assertUniqueMobile,
+  computeDeposit,
+  computeReversalBalance,
+  computeWithdrawal,
+  fromPaise,
+  generateUniqueId,
+  normalizeMobile,
+  subtractPaise,
+  toPaise,
+  validateInitialDepositPaise,
+  validateProfileUpdateInput,
+  validateRegistrationInput,
+} from './bankingRules.js';
+
 const DB_KEY = 'novabank_mock_db_v1';
 const SESSION_KEY = 'novabank_mock_session';
 
 const delay = (ms = 280) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function generateId(prefix) {
-  const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
-  const stamp = Date.now().toString(36).slice(-4).toUpperCase();
-  return `${prefix}-${stamp}${rand}`;
-}
-
-function generateAccountNumber() {
-  const digits = Array.from({ length: 10 }, () => Math.floor(Math.random() * 10)).join('');
-  return `NB${digits}`;
+function generateAccountNumber(existingAccounts = []) {
+  const existing = new Set(existingAccounts.map((a) => a.accountNumber));
+  let candidate = '';
+  do {
+    const digits = Array.from({ length: 10 }, () => Math.floor(Math.random() * 10)).join('');
+    candidate = `NB${digits}`;
+  } while (existing.has(candidate));
+  return candidate;
 }
 
 async function digestSecret(secret) {
@@ -61,14 +78,15 @@ function createSeedTransactions() {
     { daysAgo: 45, type: 'Deposit', amount: 15000.0, mode: 'Opening Deposit', remarks: 'Initial Account Funding', status: 'Completed' },
   ];
 
-  // Calculate chronological running balances starting from oldest to newest
+  // Calculate chronological running balances strictly in integer paise
   const chronological = [...entries].reverse();
-  let running = 0;
+  let runningPaise = 0;
   const withBalances = chronological.map((entry, idx) => {
-    running =
+    const entryPaise = toPaise(entry.amount);
+    runningPaise =
       entry.type === 'Deposit'
-        ? Number((running + entry.amount).toFixed(2))
-        : Number((running - entry.amount).toFixed(2));
+        ? addPaise(runningPaise, entryPaise)
+        : subtractPaise(runningPaise, entryPaise);
 
     const ts = new Date(now - entry.daysAgo * day - idx * 3600000).toISOString();
     return {
@@ -77,8 +95,8 @@ function createSeedTransactions() {
       accountNumber: 'NB8402917364',
       holderName: 'Aarav Mehta',
       type: entry.type,
-      amount: entry.amount,
-      balanceAfter: running,
+      amount: fromPaise(entryPaise),
+      balanceAfter: fromPaise(runningPaise),
       mode: entry.mode,
       remarks: entry.remarks,
       status: entry.status,
@@ -115,7 +133,7 @@ function createSeedTransactions() {
     },
   ];
 
-  const primaryBalance = running;
+  const primaryBalance = fromPaise(runningPaise);
   return {
     primaryBalance,
     transactions: [...withBalances.reverse(), ...secondaryTxns],
@@ -266,25 +284,38 @@ function sanitizeUser(user) {
   return safeUser;
 }
 
+function requireAdminSession(db) {
+  const raw = localStorage.getItem(SESSION_KEY);
+  if (!raw) {
+    throw new Error('Authentication required: sign in as an administrator.');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid session. Please sign in again.');
+  }
+  const sessionUser = db.users.find((u) => u.id === parsed?.userId);
+  assertAdminUser(sessionUser);
+  return sessionUser;
+}
+
 export const mockApi = {
   async register({ fullName, mobile, password, role = 'user' }) {
     await delay(350);
     const db = loadDb();
-    const cleanMobile = mobile.replace(/\D/g, '');
-
-    const existing = db.users.find((u) => u.mobile === cleanMobile);
-    if (existing) {
-      throw new Error('An account with this mobile number is already registered.');
-    }
+    const validated = validateRegistrationInput({ fullName, mobile, password, role });
+    assertUniqueMobile(db.users, validated.cleanMobile);
 
     const secretHash = await digestSecret(password);
+    const existingUserIds = new Set(db.users.map((u) => u.id));
     const newUser = {
-      id: generateId('USR'),
-      fullName: fullName.trim(),
-      mobile: cleanMobile,
+      id: generateUniqueId('USR', existingUserIds),
+      fullName: validated.fullName,
+      mobile: validated.cleanMobile,
       email: '',
       address: '',
-      role: role === 'admin' ? 'admin' : 'user',
+      role: validated.role,
       secretHash,
       createdAt: new Date().toISOString(),
     };
@@ -304,7 +335,14 @@ export const mockApi = {
   async login({ mobile, password, role = 'user' }) {
     await delay(320);
     const db = loadDb();
-    const cleanMobile = mobile.replace(/\D/g, '');
+    const cleanMobile = normalizeMobile(mobile);
+    if (!/^\d{10}$/.test(cleanMobile)) {
+      throw new Error('Enter a valid 10-digit mobile number.');
+    }
+    if (!password) {
+      throw new Error('Password is required.');
+    }
+
     const user = db.users.find((u) => u.mobile === cleanMobile);
 
     if (!user) {
@@ -389,28 +427,28 @@ export const mockApi = {
     };
   },
 
-  async createAccount(userId, { accountType, initialDeposit, branchName, nickname }) {
+  async createAccount(userId, { accountType, initialDeposit = 0, branchName, nickname } = {}) {
     await delay(350);
     const db = loadDb();
     const user = db.users.find((u) => u.id === userId);
     if (!user) throw new Error('User not found.');
 
-    const depositAmount = Number(initialDeposit || 0);
-    if (!Number.isFinite(depositAmount) || depositAmount < 0) {
-      throw new Error('Initial deposit must be 0 or greater.');
-    }
+    assertSingleAccountPerMobile(db.accounts, userId, user.mobile);
+    const depositPaise = validateInitialDepositPaise(initialDeposit);
+    const openingBalance = fromPaise(depositPaise);
 
+    const existingAccountIds = new Set(db.accounts.map((a) => a.id));
     const newAccount = {
-      id: generateId('ACC'),
+      id: generateUniqueId('ACC', existingAccountIds),
       userId,
-      accountNumber: generateAccountNumber(),
+      accountNumber: generateAccountNumber(db.accounts),
       holderName: user.fullName,
       mobile: user.mobile,
       accountType: accountType || 'Premier Savings',
       nickname: (nickname || `${accountType || 'Savings'} Account`).trim(),
       branchName: (branchName || 'Digital Core Branch').trim(),
       ifscOrRouting: 'NVBK0004120',
-      balance: Number(depositAmount.toFixed(2)),
+      balance: openingBalance,
       status: 'Active',
       freezeReason: '',
       kyc: {
@@ -425,15 +463,16 @@ export const mockApi = {
 
     db.accounts.push(newAccount);
 
-    if (depositAmount > 0) {
+    if (depositPaise > 0) {
+      const existingTxIds = new Set(db.transactions.map((t) => t.id));
       db.transactions.unshift({
-        id: generateId('TXN'),
+        id: generateUniqueId('TXN', existingTxIds),
         accountId: newAccount.id,
         accountNumber: newAccount.accountNumber,
         holderName: newAccount.holderName,
         type: 'Deposit',
-        amount: Number(depositAmount.toFixed(2)),
-        balanceAfter: Number(depositAmount.toFixed(2)),
+        amount: openingBalance,
+        balanceAfter: openingBalance,
         mode: 'Opening Deposit',
         remarks: `Initial funding for ${newAccount.accountType}`,
         status: 'Completed',
@@ -445,29 +484,26 @@ export const mockApi = {
     return newAccount;
   },
 
-  async updateAccountDetails(userId, accountId, { fullName, mobile, email, address, nickname }) {
+  async updateAccountDetails(userId, accountId, payload) {
     await delay(300);
     const db = loadDb();
     const user = db.users.find((u) => u.id === userId);
     if (!user) throw new Error('User not found.');
 
-    const cleanMobile = mobile.replace(/\D/g, '');
-    const duplicate = db.users.find((u) => u.mobile === cleanMobile && u.id !== userId);
-    if (duplicate) {
-      throw new Error('Another profile already uses that mobile number.');
-    }
+    const validated = validateProfileUpdateInput(payload);
+    assertUniqueMobile(db.users, validated.cleanMobile, userId);
 
-    user.fullName = fullName.trim();
-    user.mobile = cleanMobile;
-    user.email = (email || '').trim();
-    user.address = (address || '').trim();
+    user.fullName = validated.fullName;
+    user.mobile = validated.cleanMobile;
+    user.email = validated.email;
+    user.address = validated.address;
 
     db.accounts.forEach((acc) => {
       if (acc.userId === userId) {
         acc.holderName = user.fullName;
         acc.mobile = user.mobile;
-        if (acc.id === accountId && nickname !== undefined) {
-          acc.nickname = nickname.trim() || acc.nickname;
+        if (acc.id === accountId && validated.nickname !== undefined) {
+          acc.nickname = validated.nickname || acc.nickname;
         }
       }
     });
@@ -483,6 +519,13 @@ export const mockApi = {
     if (!account) throw new Error('Please create a bank account before uploading ID proof.');
 
     const cleanNum = (docNumber || '').trim();
+    if (cleanNum.length < 5 || cleanNum.length > 30) {
+      throw new Error('Enter a valid document ID number (5 to 30 characters).');
+    }
+    if (!docType || !fileName) {
+      throw new Error('Document type and file attachment are required.');
+    }
+
     const masked =
       cleanNum.length > 4
         ? `${cleanNum.slice(0, 2)}••••${cleanNum.slice(-4)}`
@@ -504,31 +547,21 @@ export const mockApi = {
     await delay(320);
     const db = loadDb();
     const account = db.accounts.find((a) => a.id === accountId && a.userId === userId);
-    if (!account) throw new Error('Bank account not found.');
-    if (account.status === 'Frozen') {
-      throw new Error(
-        `Account ${account.accountNumber} is currently frozen. ${account.freezeReason || 'Contact NovaBank support or an administrator.'}`
-      );
-    }
+    const result = computeDeposit({ account, amount });
 
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      throw new Error('Deposit amount must be greater than zero.');
-    }
+    account.balance = result.nextBalance;
 
-    const nextBalance = Number((account.balance + numericAmount).toFixed(2));
-    account.balance = nextBalance;
-
+    const existingTxIds = new Set(db.transactions.map((t) => t.id));
     const tx = {
-      id: generateId('TXN'),
+      id: generateUniqueId('TXN', existingTxIds),
       accountId: account.id,
       accountNumber: account.accountNumber,
       holderName: account.holderName,
       type: 'Deposit',
-      amount: Number(numericAmount.toFixed(2)),
-      balanceAfter: nextBalance,
+      amount: result.amount,
+      balanceAfter: result.nextBalance,
       mode,
-      remarks: remarks.trim() || `Deposit via ${mode}`,
+      remarks: (remarks || '').trim() || `Deposit via ${mode}`,
       status: 'Completed',
       createdAt: new Date().toISOString(),
     };
@@ -542,34 +575,21 @@ export const mockApi = {
     await delay(320);
     const db = loadDb();
     const account = db.accounts.find((a) => a.id === accountId && a.userId === userId);
-    if (!account) throw new Error('Bank account not found.');
-    if (account.status === 'Frozen') {
-      throw new Error(
-        `Account ${account.accountNumber} is currently frozen. Withdrawals are disabled until unfrozen by an administrator.`
-      );
-    }
+    const result = computeWithdrawal({ account, amount });
 
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      throw new Error('Withdrawal amount must be greater than zero.');
-    }
-    if (numericAmount > account.balance) {
-      throw new Error('Insufficient available balance for this withdrawal.');
-    }
+    account.balance = result.nextBalance;
 
-    const nextBalance = Number((account.balance - numericAmount).toFixed(2));
-    account.balance = nextBalance;
-
+    const existingTxIds = new Set(db.transactions.map((t) => t.id));
     const tx = {
-      id: generateId('TXN'),
+      id: generateUniqueId('TXN', existingTxIds),
       accountId: account.id,
       accountNumber: account.accountNumber,
       holderName: account.holderName,
       type: 'Withdrawal',
-      amount: Number(numericAmount.toFixed(2)),
-      balanceAfter: nextBalance,
+      amount: result.amount,
+      balanceAfter: result.nextBalance,
       mode,
-      remarks: remarks.trim() || `Withdrawal via ${mode}`,
+      remarks: (remarks || '').trim() || `Withdrawal via ${mode}`,
       status: 'Completed',
       createdAt: new Date().toISOString(),
     };
@@ -583,18 +603,20 @@ export const mockApi = {
   async adminGetAllAccounts() {
     await delay(250);
     const db = loadDb();
+    requireAdminSession(db);
     return [...db.accounts].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   },
 
   async adminToggleFreeze(accountId, freeze, reason = '') {
     await delay(280);
     const db = loadDb();
+    requireAdminSession(db);
     const account = db.accounts.find((a) => a.id === accountId);
     if (!account) throw new Error('Target bank account not found.');
 
     account.status = freeze ? 'Frozen' : 'Active';
     account.freezeReason = freeze
-      ? reason.trim() || 'Frozen by NovaBank Administrator for compliance review.'
+      ? (reason || '').trim() || 'Frozen by NovaBank Administrator for compliance review.'
       : '';
 
     saveDb(db);
@@ -604,8 +626,12 @@ export const mockApi = {
   async adminVerifyKyc(accountId, status) {
     await delay(240);
     const db = loadDb();
+    requireAdminSession(db);
     const account = db.accounts.find((a) => a.id === accountId);
     if (!account) throw new Error('Target bank account not found.');
+    if (!['Verified', 'Rejected', 'Pending Review'].includes(status)) {
+      throw new Error('Invalid KYC verification status.');
+    }
     account.kyc.status = status;
     saveDb(db);
     return account;
@@ -614,29 +640,34 @@ export const mockApi = {
   async adminGetAllTransactions() {
     await delay(250);
     const db = loadDb();
+    requireAdminSession(db);
     return [...db.transactions].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   },
 
   async adminUpdateTransactionStatus(txId, status, adminNote = '') {
     await delay(280);
     const db = loadDb();
+    requireAdminSession(db);
     const tx = db.transactions.find((t) => t.id === txId);
     if (!tx) throw new Error('Transaction record not found.');
+    if (!['Completed', 'Flagged', 'Reversed'].includes(status)) {
+      throw new Error('Invalid transaction status.');
+    }
 
     const previousStatus = tx.status;
+    if (previousStatus === 'Reversed') {
+      throw new Error('Reversed transactions cannot be modified.');
+    }
+
     tx.status = status;
-    if (adminNote.trim()) {
+    if ((adminNote || '').trim()) {
       tx.adminNote = adminNote.trim();
     }
 
-    // If reversing a previously Completed transaction, restore/adjust account balance
-    if (status === 'Reversed' && previousStatus !== 'Reversed') {
+    if (status === 'Reversed') {
       const account = db.accounts.find((a) => a.id === tx.accountId);
       if (account) {
-        account.balance =
-          tx.type === 'Deposit'
-            ? Number(Math.max(0, account.balance - tx.amount).toFixed(2))
-            : Number((account.balance + tx.amount).toFixed(2));
+        account.balance = computeReversalBalance({ account, transaction: tx });
       }
     }
 

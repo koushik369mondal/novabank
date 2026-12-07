@@ -1,4 +1,5 @@
 import { BookOpen, Download, Printer } from 'lucide-react';
+import { addPaise, fromPaise, toPaise } from '../../services/bankingRules';
 import { formatCurrency, formatDateShort } from '../../utils/formatters';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -72,8 +73,12 @@ export function PassbookView({
     (t) => t.type === 'Withdrawal' && t.status !== 'Reversed'
   );
 
-  const totalCredits = creditEntries.reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  const totalDebits = debitEntries.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  const totalCredits = fromPaise(
+    creditEntries.reduce((sumPaise, t) => addPaise(sumPaise, toPaise(t.amount ?? 0, { allowZero: true })), 0)
+  );
+  const totalDebits = fromPaise(
+    debitEntries.reduce((sumPaise, t) => addPaise(sumPaise, toPaise(t.amount ?? 0, { allowZero: true })), 0)
+  );
 
   const handleExportCsv = () => {
     const header = [

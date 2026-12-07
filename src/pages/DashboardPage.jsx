@@ -28,6 +28,15 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import {
+  DEFAULT_PAGE_SIZE,
+  addPaise,
+  filterAndSortTransactions,
+  fromPaise,
+  paginateRecords,
+  subtractPaise,
+  toPaise,
+} from '../services/bankingRules';
+import {
   formatCurrency,
   formatDateShort,
   formatDateTime,
@@ -45,7 +54,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Modal } from '../components/ui/Modal';
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 const STATUS_BADGE = {
   Completed: 'success',
@@ -115,89 +124,52 @@ export function DashboardPage() {
     [accountTransactions]
   );
 
-  // Account-level financial summary metrics
+  // Account-level financial summary metrics (integer paise math)
   const accountStats = useMemo(() => {
-    let credits = 0;
-    let debits = 0;
+    let creditsPaise = 0;
+    let debitsPaise = 0;
     let flaggedCount = 0;
 
     accountTransactions.forEach((tx) => {
       if (tx.status === 'Flagged') flaggedCount += 1;
       if (tx.status === 'Reversed') return;
+      const amtPaise = toPaise(tx.amount ?? 0, { allowZero: true });
       if (tx.type === 'Deposit') {
-        credits += Number(tx.amount || 0);
+        creditsPaise = addPaise(creditsPaise, amtPaise);
       } else if (tx.type === 'Withdrawal') {
-        debits += Number(tx.amount || 0);
+        debitsPaise = addPaise(debitsPaise, amtPaise);
       }
     });
 
     return {
-      credits,
-      debits,
-      netFlow: credits - debits,
+      credits: fromPaise(creditsPaise),
+      debits: fromPaise(debitsPaise),
+      netFlow: fromPaise(subtractPaise(creditsPaise, debitsPaise)),
       totalCount: accountTransactions.length,
       flaggedCount,
     };
   }, [accountTransactions]);
 
-  // Apply search, type, status, date range, and sort order for Transaction History & Passbook
-  const filteredTransactions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const dayMs = 24 * 60 * 60 * 1000;
-    const cutoffMs =
-      dateRange === '7D'
-        ? referenceNow - 7 * dayMs
-        : dateRange === '30D'
-        ? referenceNow - 30 * dayMs
-        : dateRange === '90D'
-        ? referenceNow - 90 * dayMs
-        : null;
+  // Apply search, type, status, date range, and sort order via bankingRules service layer
+  const filteredTransactions = useMemo(
+    () =>
+      filterAndSortTransactions(accountTransactions, {
+        searchQuery,
+        typeFilter,
+        statusFilter,
+        dateRange,
+        sortOrder,
+        referenceNow,
+      }),
+    [accountTransactions, typeFilter, statusFilter, dateRange, referenceNow, searchQuery, sortOrder]
+  );
 
-    const filtered = accountTransactions.filter((tx) => {
-      if (typeFilter !== 'ALL' && tx.type !== typeFilter) return false;
-      if (statusFilter !== 'ALL' && tx.status !== statusFilter) return false;
-
-      if (cutoffMs !== null) {
-        const txTime = new Date(tx.createdAt).getTime();
-        if (Number.isFinite(txTime) && txTime < cutoffMs) return false;
-      }
-
-      if (q) {
-        const matchesId = (tx.id || '').toLowerCase().includes(q);
-        const matchesRemarks = (tx.remarks || '').toLowerCase().includes(q);
-        const matchesMode = (tx.mode || '').toLowerCase().includes(q);
-        const matchesAmount = String(tx.amount).includes(q);
-        if (!matchesId && !matchesRemarks && !matchesMode && !matchesAmount) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    const sorted = [...filtered];
-    sorted.sort((a, b) => {
-      if (sortOrder === 'OLDEST') {
-        return new Date(a.createdAt) - new Date(b.createdAt);
-      }
-      if (sortOrder === 'AMOUNT_DESC') {
-        return Number(b.amount) - Number(a.amount);
-      }
-      if (sortOrder === 'AMOUNT_ASC') {
-        return Number(a.amount) - Number(b.amount);
-      }
-      return new Date(b.createdAt) - new Date(a.createdAt);
-    });
-
-    return sorted;
-  }, [accountTransactions, typeFilter, statusFilter, dateRange, referenceNow, searchQuery, sortOrder]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / PAGE_SIZE));
-  const safeCurrentPage = Math.min(currentPage, totalPages);
-
-  const paginatedTransactions = useMemo(() => {
-    const start = (safeCurrentPage - 1) * PAGE_SIZE;
-    return filteredTransactions.slice(start, start + PAGE_SIZE);
-  }, [filteredTransactions, safeCurrentPage]);
+  const pagination = useMemo(
+    () => paginateRecords(filteredTransactions, currentPage, PAGE_SIZE),
+    [filteredTransactions, currentPage]
+  );
+  const safeCurrentPage = pagination.currentPage;
+  const paginatedTransactions = pagination.items;
 
   const handleCopyAccount = async () => {
     if (!activeAccount?.accountNumber) return;

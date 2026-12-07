@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, DollarSign } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
+import { addPaise, fromPaise, subtractPaise, toPaise } from '../../services/bankingRules';
 import { bankService } from '../../services/bankService';
 import { formatCurrency } from '../../utils/formatters';
 import { validateAmount } from '../../utils/validators';
@@ -36,13 +37,20 @@ export function QuickTransactionModal({
   const activeAccount =
     accounts.find((a) => a.id === selectedAccountId) || primaryAccount || accounts[0] || null;
 
-  const numericAmount = Number(amount);
-  const hasValidPreview = Number.isFinite(numericAmount) && numericAmount > 0 && activeAccount;
-  const projectedBalance = hasValidPreview
-    ? isDeposit
-      ? activeAccount.balance + numericAmount
-      : Math.max(0, activeAccount.balance - numericAmount)
-    : null;
+  const trimmedAmount = String(amount).trim();
+  let projectedBalance = null;
+  if (trimmedAmount !== '' && activeAccount) {
+    try {
+      const amountPaise = toPaise(trimmedAmount, { allowZero: false, allowNegative: false });
+      const balancePaise = toPaise(activeAccount.balance ?? 0, { allowZero: true, allowNegative: false });
+      const nextPaise = isDeposit
+        ? addPaise(balancePaise, amountPaise)
+        : Math.max(0, subtractPaise(balancePaise, amountPaise));
+      projectedBalance = fromPaise(nextPaise);
+    } catch {
+      projectedBalance = null;
+    }
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
