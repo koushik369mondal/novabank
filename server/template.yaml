@@ -71,6 +71,7 @@ Resources:
           - Authorization
           - Content-Type
           - Accept
+          - Idempotency-Key
         MaxAge: 600
 
   UsersTable:
