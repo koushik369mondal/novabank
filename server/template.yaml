@@ -28,6 +28,10 @@ Globals:
     Timeout: 10
     MemorySize: 256
     CodeUri: .
+    LoggingConfig:
+      LogFormat: JSON
+      ApplicationLogLevel: INFO
+      SystemLogLevel: WARN
     Environment:
       Variables:
         USERS_TABLE: !Ref UsersTable
@@ -38,10 +42,19 @@ Globals:
         JWT_EXPIRES_IN: 8h
 
 Resources:
+  HttpApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/novabank-http-api-${StageName}
+      RetentionInDays: 14
+
   NovaBankHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: !Ref StageName
+      AccessLogSettings:
+        DestinationArn: !GetAtt HttpApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","httpMethod":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","protocol":"$context.protocol","responseLength":"$context.responseLength","integrationError":"$context.integrationErrorMessage"}'
       DefaultRouteSettings:
         ThrottlingBurstLimit: 50
         ThrottlingRateLimit: 100
@@ -63,7 +76,7 @@ Resources:
   UsersTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: !Sub novabank-users-${StageName}
+      TableName: NovaBank-Users
       BillingMode: PAY_PER_REQUEST
       SSESpecification:
         SSEEnabled: true
@@ -79,7 +92,7 @@ Resources:
   AccountsTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: !Sub novabank-accounts-${StageName}
+      TableName: NovaBank-Accounts
       BillingMode: PAY_PER_REQUEST
       SSESpecification:
         SSEEnabled: true
@@ -104,7 +117,7 @@ Resources:
   TransactionsTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: !Sub novabank-transactions-${StageName}
+      TableName: NovaBank-Transactions
       BillingMode: PAY_PER_REQUEST
       SSESpecification:
         SSEEnabled: true

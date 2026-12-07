@@ -19,7 +19,7 @@
 - **Infrastructure (`server/template.yaml`):**
   - `FrontendBucket` (private S3) + `FrontendOAC` + `FrontendDistribution` (CloudFront HTTPS, SPA `403/404 -> /index.html`).
   - `NovaBankHttpApi` (API Gateway HTTP API with production CORS and route throttling).
-  - `UsersTable`, `AccountsTable` (`mobile-index` GSI), `TransactionsTable` (`accountId-createdAt-index` GSI).
+  - `UsersTable` (`NovaBank-Users`), `AccountsTable` (`NovaBank-Accounts`, `mobile-index` GSI), `TransactionsTable` (`NovaBank-Transactions`, `accountId-createdAt-index` GSI).
   - `KycBucket` (private S3 with `BucketOwnerEnforced`, `AES256`, versioning).
   - 13 least-privilege Node.js 22 (`arm64`) Lambda functions.
 - **Business Logic & Security (`server/src/`):**
@@ -40,13 +40,13 @@
 | `client/` tests (`npm test`) | **PASS** | **18/18 tests passed** (`bankingRules.test.js`, `mockApi.test.js`, `apiIntegration.test.js`) |
 | `client/` lint (`oxlint`) | **PASS** | 0 warnings, 0 errors |
 | `client/` production build (`vite build`) | **PASS** | Clean `client/dist/` bundle generated |
-| AWS Deployment (`novabank-backend`) | **PENDING** | Awaiting confirmation to run `.\deploy.ps1` |
+| AWS Deployment (`novabank`) | **PENDING** | Awaiting confirmation to run `.\deploy.ps1` |
 | Live Browser DOM & Live AWS Verification | **PENDING** | Run after AWS deployment and with Chrome open |
 
 ---
 
 ## 3. Remaining Pre-Submission Actions
 
-1. Deploy stack to AWS (`.\deploy.ps1 -StackName novabank-backend -StageName prod -Region ap-south-1`).
+1. Deploy stack to AWS (`.\deploy.ps1 -StackName novabank -StageName prod -Region ap-south-1`).
 2. Verify the live CloudFront HTTPS URL, test all flows end-to-end against real API Gateway/DynamoDB/S3, and confirm direct S3 URLs return `403 AccessDenied`.
 3. Record a short demo video and paste the **Hosted Website URL** and **Demo Video Link** into `README.md`.

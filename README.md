@@ -142,7 +142,7 @@ sam validate --lint --region ap-south-1
 ### 3. Deploy Full Stack to AWS (Private S3 + CloudFront HTTPS + Lambda + DynamoDB)
 From the repository root (`novabank/`):
 ```powershell
-.\deploy.ps1 -StackName novabank-backend -StageName prod -Region ap-south-1
+.\deploy.ps1 -StackName novabank -StageName prod -Region ap-south-1
 ```
 Enter a 16+ character JWT signing secret when prompted (or pass via `$env:NOVABANK_JWT_SECRET`).
 
@@ -201,13 +201,13 @@ Enter a 16+ character JWT signing secret when prompted (or pass via `$env:NOVABA
 
 ## Database Design (Amazon DynamoDB)
 
-1. **`UsersTable` (`novabank-users-${StageName}`)**
+1. **`UsersTable` (`NovaBank-Users`)**
    - **PK:** `mobile` (String)
    - **Fields:** `mobile`, `name`, `passwordHash` (`scrypt$<salt>$<hex>`), `role` (`user` | `admin`), `email`, `address`, `accountId`, `createdAt`, `updatedAt`.
-2. **`AccountsTable` (`novabank-accounts-${StageName}`)**
+2. **`AccountsTable` (`NovaBank-Accounts`)**
    - **PK:** `accountId` (String) | **GSI:** `mobile-index` (`mobile`)
    - **Fields:** `accountId`, `mobile`, `accountNumber`, `holderName`, `accountType`, `nickname`, `branchName`, `ifscOrRouting`, `balancePaise`, `status` (`Active` | `Frozen`), `freezeReason`, `kyc`, `createdAt`, `updatedAt`.
-3. **`TransactionsTable` (`novabank-transactions-${StageName}`)**
+3. **`TransactionsTable` (`NovaBank-Transactions`)**
    - **PK:** `transactionId` (String) | **GSI:** `accountId-createdAt-index` (`accountId` + `createdAt`)
    - **Fields:** `transactionId`, `accountId`, `mobile`, `accountNumber`, `type` (`Deposit` | `Withdrawal`), `amountPaise`, `balanceAfterPaise`, `mode`, `remarks`, `status`, `createdAt`.
 

@@ -1,5 +1,5 @@
 param(
-  [string]$StackName = "novabank-backend",
+  [string]$StackName = "novabank",
   [ValidateSet("dev", "staging", "prod")]
   [string]$StageName = "prod",
   [string]$Region = "ap-south-1",
