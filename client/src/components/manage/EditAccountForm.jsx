@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Mail, MapPin, Phone, Save, Tag, User } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
-import { bankService } from '../../services/bankService';
+import { bankService, isMockMode } from '../../services/bankService';
 import { validateEmail, validateFullName, validateMobile } from '../../utils/validators';
 import { Alert } from '../ui/Alert';
 import { Button } from '../ui/Button';
@@ -105,7 +105,12 @@ export function EditAccountForm({ onNotify }) {
             type="tel"
             inputMode="numeric"
             icon={Phone}
-            hint="Unique per NovaBank profile (10 digits)"
+            disabled={!isMockMode}
+            hint={
+              isMockMode
+                ? 'Unique per NovaBank profile (10 digits)'
+                : 'Registered mobile number cannot be changed'
+            }
             value={mobile}
             error={errors.mobile}
             onChange={(e) => {

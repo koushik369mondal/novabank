@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Eye,
@@ -20,8 +20,17 @@ import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 
 export function LoginPage() {
-  const { isAuthenticated, login, register, demoSignIn } = useAuth();
+  const {
+    isAuthenticated,
+    sessionExpiredMessage,
+    clearSessionMessage,
+    login,
+    register,
+    demoSignIn,
+  } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTarget = location.state?.from || '/dashboard';
 
   const [activeTab, setActiveTab] = useState('login'); // 'login' | 'register'
   const [role, setRole] = useState('user'); // 'user' | 'admin'
@@ -37,9 +46,9 @@ export function LoginPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/dashboard', { replace: true });
+      navigate(redirectTarget, { replace: true });
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, navigate, redirectTarget]);
 
   const switchTab = (tab) => {
     setActiveTab(tab);
@@ -76,7 +85,7 @@ export function LoginPage() {
       } else {
         await register({ fullName, mobile, password, role });
       }
-      navigate('/dashboard', { replace: true });
+      navigate(redirectTarget, { replace: true });
     } catch (err) {
       setApiError(err.message || 'Authentication failed. Please try again.');
     } finally {
@@ -89,7 +98,7 @@ export function LoginPage() {
     setDemoLoadingRole(demoRole);
     try {
       await demoSignIn(demoRole);
-      navigate('/dashboard', { replace: true });
+      navigate(redirectTarget, { replace: true });
     } catch (err) {
       setApiError(err.message || 'Unable to launch sandbox session.');
     } finally {
@@ -189,6 +198,14 @@ export function LoginPage() {
                 : 'Register a new NovaBank customer or administrator profile.'}
             </p>
           </div>
+
+          {sessionExpiredMessage && !apiError && (
+            <Alert
+              type="warning"
+              message={sessionExpiredMessage}
+              onClose={clearSessionMessage}
+            />
+          )}
 
           {apiError && (
             <Alert type="error" message={apiError} onClose={() => setApiError('')} />

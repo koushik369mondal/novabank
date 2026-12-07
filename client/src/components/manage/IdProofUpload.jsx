@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
-import { CheckCircle2, FileCheck2, ShieldAlert, UploadCloud, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, FileCheck2, ShieldAlert, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
-import { bankService } from '../../services/bankService';
+import { bankService, isMockMode } from '../../services/bankService';
 import { formatDateShort } from '../../utils/formatters';
 import { Alert } from '../ui/Alert';
 import { Badge } from '../ui/Badge';
@@ -17,8 +17,13 @@ const KYC_BADGE = {
   'Not Submitted': 'neutral',
 };
 
-const ALLOWED_MIME = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-const ALLOWED_EXT = /\.(pdf|png|jpe?g|webp)$/i;
+const ALLOWED_MIME = isMockMode
+  ? ['application/pdf', 'image/png', 'image/jpeg', 'image/webp']
+  : ['application/pdf', 'image/jpeg', 'image/jpg'];
+const ALLOWED_EXT = isMockMode ? /\.(pdf|png|jpe?g|webp)$/i : /\.(pdf|jpe?g)$/i;
+const MAX_SIZE_BYTES = isMockMode ? 5 * 1024 * 1024 : 2 * 1024 * 1024;
+const MAX_SIZE_LABEL = isMockMode ? '5 MB' : '2 MB';
+const ACCEPT_ATTR = isMockMode ? '.pdf,.png,.jpg,.jpeg,.webp' : '.pdf,.jpg,.jpeg';
 
 export function IdProofUpload({ onNotify }) {
   const { user, primaryAccount, refreshOverview } = useAuth();
@@ -42,15 +47,20 @@ export function IdProofUpload({ onNotify }) {
     const validMime = ALLOWED_MIME.includes(file.type);
     const validExt = ALLOWED_EXT.test(file.name || '');
     if (!validMime && !validExt) {
-      setErrors((p) => ({ ...p, file: 'Upload a PDF, PNG, JPG, or WEBP document.' }));
+      setErrors((p) => ({
+        ...p,
+        file: isMockMode
+          ? 'Upload a PDF, PNG, JPG, or WEBP document.'
+          : 'Upload a PDF or JPEG/JPG document.',
+      }));
       return;
     }
     if (file.size <= 0) {
       setErrors((p) => ({ ...p, file: 'Selected file is empty. Choose a valid document.' }));
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrors((p) => ({ ...p, file: 'File size must be under 5 MB.' }));
+    if (file.size > MAX_SIZE_BYTES) {
+      setErrors((p) => ({ ...p, file: `File size must be under ${MAX_SIZE_LABEL}.` }));
       return;
     }
     setErrors((p) => ({ ...p, file: '' }));
@@ -101,6 +111,8 @@ export function IdProofUpload({ onNotify }) {
         docNumber: docNumber.trim(),
         fileName: selectedFile.name,
         fileSize: selectedFile.size,
+        contentType: selectedFile.type,
+        file: selectedFile,
       });
       await refreshOverview();
       setDocNumber('');
@@ -163,7 +175,28 @@ export function IdProofUpload({ onNotify }) {
                 </p>
               </div>
             </div>
-            <Badge variant={KYC_BADGE[kyc.status] || 'neutral'}>{kyc.status}</Badge>
+            <div className="flex items-center gap-2 shrink-0">
+              {!isMockMode && kyc.s3Key && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await bankService.getKycDocumentUrl(primaryAccount.id);
+                      if (res?.downloadUrl) {
+                        window.open(res.downloadUrl, '_blank', 'noopener,noreferrer');
+                      }
+                    } catch (err) {
+                      setSubmitError(err.message || 'Unable to open uploaded document.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                >
+                  <span>View</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+              <Badge variant={KYC_BADGE[kyc.status] || 'neutral'}>{kyc.status}</Badge>
+            </div>
           </div>
         )}
 
@@ -200,7 +233,8 @@ export function IdProofUpload({ onNotify }) {
 
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-            Upload Document Scan (PDF, PNG, JPG — max 5 MB)
+            Upload Document Scan ({isMockMode ? 'PDF, PNG, JPG' : 'PDF, JPEG/JPG'} — max{' '}
+            {MAX_SIZE_LABEL})
           </label>
           <div
             onClick={() => !isDisabled && fileInputRef.current?.click()}
@@ -220,7 +254,7 @@ export function IdProofUpload({ onNotify }) {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp"
+              accept={ACCEPT_ATTR}
               disabled={isDisabled}
               className="hidden"
               onChange={(e) => handleFileChange(e.target.files?.[0])}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AUTH_EXPIRED_EVENT } from '../services/apiClient';
 import { bankService } from '../services/bankService';
 import { AuthContext } from './useAuth';
 
@@ -9,20 +10,47 @@ export function AuthProvider({ children }) {
   const [transactions, setTransactions] = useState([]);
   const [initializing, setInitializing] = useState(true);
   const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
+
+  const clearAuthState = useCallback(() => {
+    setUser(null);
+    setAccounts([]);
+    setPrimaryAccount(null);
+    setTransactions([]);
+    setOverviewError('');
+  }, []);
 
   const loadOverview = useCallback(async (userId) => {
     if (!userId) return;
     setOverviewLoading(true);
+    setOverviewError('');
     try {
       const overview = await bankService.getAccountOverview(userId);
-      setUser(overview.user);
+      if (overview.user) {
+        setUser(overview.user);
+      }
       setAccounts(overview.accounts || []);
       setPrimaryAccount(overview.primaryAccount || null);
       setTransactions(overview.transactions || []);
+    } catch (err) {
+      setOverviewError(err.message || 'Unable to load account overview.');
+      throw err;
     } finally {
       setOverviewLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      clearAuthState();
+      setSessionExpiredMessage('Your session has expired. Please sign in again.');
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    };
+  }, [clearAuthState]);
 
   useEffect(() => {
     let active = true;
@@ -33,8 +61,11 @@ export function AuthProvider({ children }) {
           setUser(session.user);
           await loadOverview(session.user.id);
         }
-      } catch {
-        // Ignore broken session on startup
+      } catch (err) {
+        if (active && err?.status === 401) {
+          clearAuthState();
+          setSessionExpiredMessage('Your session has expired. Please sign in again.');
+        }
       } finally {
         if (active) setInitializing(false);
       }
@@ -43,9 +74,10 @@ export function AuthProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [loadOverview]);
+  }, [loadOverview, clearAuthState]);
 
   const login = async (credentials) => {
+    setSessionExpiredMessage('');
     const res = await bankService.login(credentials);
     setUser(res.user);
     await loadOverview(res.user.id);
@@ -53,6 +85,7 @@ export function AuthProvider({ children }) {
   };
 
   const register = async (payload) => {
+    setSessionExpiredMessage('');
     const res = await bankService.register(payload);
     setUser(res.user);
     await loadOverview(res.user.id);
@@ -60,6 +93,7 @@ export function AuthProvider({ children }) {
   };
 
   const demoSignIn = async (role) => {
+    setSessionExpiredMessage('');
     const res = await bankService.mockDemoSignIn(role);
     setUser(res.user);
     await loadOverview(res.user.id);
@@ -68,10 +102,8 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     await bankService.logout();
-    setUser(null);
-    setAccounts([]);
-    setPrimaryAccount(null);
-    setTransactions([]);
+    clearAuthState();
+    setSessionExpiredMessage('');
   };
 
   const refreshOverview = useCallback(async () => {
@@ -89,6 +121,9 @@ export function AuthProvider({ children }) {
         transactions,
         initializing,
         overviewLoading,
+        overviewError,
+        sessionExpiredMessage,
+        clearSessionMessage: () => setSessionExpiredMessage(''),
         isAuthenticated: Boolean(user),
         isAdmin: user?.role === 'admin',
         login,

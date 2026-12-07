@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowDownLeft,
@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
+import { bankService, isMockMode } from '../services/bankService';
 import {
   DEFAULT_PAGE_SIZE,
   addPaise,
@@ -83,8 +84,15 @@ function DashboardSkeleton() {
 }
 
 export function DashboardPage() {
-  const { user, accounts, primaryAccount, transactions, overviewLoading, refreshOverview } =
-    useAuth();
+  const {
+    user,
+    accounts,
+    primaryAccount,
+    transactions,
+    overviewLoading,
+    overviewError,
+    refreshOverview,
+  } = useAuth();
 
   const historySectionRef = useRef(null);
 
@@ -106,6 +114,12 @@ export function DashboardPage() {
   const [modalState, setModalState] = useState({ open: false, mode: 'deposit' });
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const [bannerMessage, setBannerMessage] = useState('');
+  const [remoteTxState, setRemoteTxState] = useState({
+    transactions: [],
+    pagination: { page: 1, limit: PAGE_SIZE, totalItems: 0, totalPages: 1 },
+    loading: false,
+    error: '',
+  });
 
   const activeAccount =
     accounts.find((a) => a.id === selectedAccountId) || primaryAccount || accounts[0] || null;
@@ -170,6 +184,67 @@ export function DashboardPage() {
   );
   const safeCurrentPage = pagination.currentPage;
   const paginatedTransactions = pagination.items;
+
+  // In real AWS API mode, query GET /transactions for server-side search & pagination
+  useEffect(() => {
+    if (isMockMode || !activeAccount?.id) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      setRemoteTxState((prev) => ({ ...prev, loading: true, error: '' }));
+      try {
+        const res = await bankService.getTransactions({
+          accountId: activeAccount.id,
+          searchQuery,
+          typeFilter,
+          statusFilter,
+          sortOrder,
+          page: currentPage,
+          limit: PAGE_SIZE,
+        });
+        if (!active) return;
+        setRemoteTxState({
+          transactions: res.transactions || [],
+          pagination: res.pagination || {
+            page: currentPage,
+            limit: PAGE_SIZE,
+            totalItems: (res.transactions || []).length,
+            totalPages: 1,
+          },
+          loading: false,
+          error: '',
+        });
+      } catch (err) {
+        if (!active) return;
+        setRemoteTxState((prev) => ({
+          ...prev,
+          loading: false,
+          error: err.message || 'Unable to load transactions.',
+        }));
+      }
+    }, 150);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    activeAccount?.id,
+    searchQuery,
+    typeFilter,
+    statusFilter,
+    sortOrder,
+    currentPage,
+    transactions.length,
+  ]);
+
+  const displayedTransactions = isMockMode ? paginatedTransactions : remoteTxState.transactions;
+  const displayedTotalItems = isMockMode
+    ? filteredTransactions.length
+    : remoteTxState.pagination.totalItems;
+  const displayedPage = isMockMode
+    ? safeCurrentPage
+    : remoteTxState.pagination.page || currentPage;
+  const tableLoading = isMockMode ? overviewLoading : overviewLoading || remoteTxState.loading;
 
   const handleCopyAccount = async () => {
     if (!activeAccount?.accountNumber) return;
@@ -278,6 +353,14 @@ export function DashboardPage() {
             </Button>
           </div>
         </div>
+
+        {overviewError && (
+          <Alert
+            type="error"
+            title="Unable to sync banking data"
+            message={overviewError}
+          />
+        )}
 
         {bannerMessage && (
           <Alert
@@ -834,19 +917,29 @@ export function DashboardPage() {
                   </div>
                 </div>
 
+                {!isMockMode && remoteTxState.error && (
+                  <div className="mb-4">
+                    <Alert
+                      type="error"
+                      message={remoteTxState.error}
+                      onClose={() => setRemoteTxState((p) => ({ ...p, error: '' }))}
+                    />
+                  </div>
+                )}
+
                 {viewMode === 'transactions' ? (
                   <>
                     <TransactionTable
-                      transactions={paginatedTransactions}
+                      transactions={displayedTransactions}
                       totalCount={accountTransactions.length}
                       hasFilters={hasActiveFilters}
-                      loading={overviewLoading}
+                      loading={tableLoading}
                       onClearFilters={clearFilters}
                       onSelectTransaction={setSelectedTransaction}
                     />
                     <Pagination
-                      currentPage={safeCurrentPage}
-                      totalItems={filteredTransactions.length}
+                      currentPage={displayedPage}
+                      totalItems={displayedTotalItems}
                       pageSize={PAGE_SIZE}
                       onPageChange={setCurrentPage}
                     />
@@ -855,7 +948,7 @@ export function DashboardPage() {
                   <>
                     <PassbookView
                       account={activeAccount}
-                      transactions={paginatedTransactions}
+                      transactions={displayedTransactions}
                       allTransactions={filteredTransactions}
                       hasFilters={hasActiveFilters}
                       onClearFilters={clearFilters}
@@ -863,8 +956,8 @@ export function DashboardPage() {
                     />
                     <div className="mt-4">
                       <Pagination
-                        currentPage={safeCurrentPage}
-                        totalItems={filteredTransactions.length}
+                        currentPage={displayedPage}
+                        totalItems={displayedTotalItems}
                         pageSize={PAGE_SIZE}
                         onPageChange={setCurrentPage}
                       />

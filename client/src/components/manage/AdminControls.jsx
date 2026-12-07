@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
-import { bankService } from '../../services/bankService';
+import { bankService, isMockMode } from '../../services/bankService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { Alert } from '../ui/Alert';
 import { Badge } from '../ui/Badge';
@@ -358,7 +358,7 @@ export function AdminControls({ onNotify }) {
                           <Badge variant={KYC_BADGE[acc.kyc?.status] || 'neutral'}>
                             {acc.kyc?.status || 'Not Submitted'}
                           </Badge>
-                          {acc.kyc?.status === 'Pending Review' && (
+                          {isMockMode && acc.kyc?.status === 'Pending Review' && (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -512,41 +512,45 @@ export function AdminControls({ onNotify }) {
                       </Badge>
                     </td>
                     <td className="py-3.5 pl-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        {tx.status !== 'Completed' && tx.status !== 'Reversed' && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            icon={CheckCircle2}
-                            loading={actionId === tx.id}
-                            onClick={() => handleUpdateTransaction(tx, 'Completed')}
-                          >
-                            Approve
-                          </Button>
-                        )}
-                        {tx.status === 'Completed' && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            icon={Flag}
-                            loading={actionId === tx.id}
-                            onClick={() => handleUpdateTransaction(tx, 'Flagged')}
-                          >
-                            Flag
-                          </Button>
-                        )}
-                        {tx.status !== 'Reversed' && (
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            icon={RotateCcw}
-                            loading={actionId === tx.id}
-                            onClick={() => handleUpdateTransaction(tx, 'Reversed')}
-                          >
-                            Reverse
-                          </Button>
-                        )}
-                      </div>
+                      {isMockMode ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          {tx.status !== 'Completed' && tx.status !== 'Reversed' && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={CheckCircle2}
+                              loading={actionId === tx.id}
+                              onClick={() => handleUpdateTransaction(tx, 'Completed')}
+                            >
+                              Approve
+                            </Button>
+                          )}
+                          {tx.status === 'Completed' && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={Flag}
+                              loading={actionId === tx.id}
+                              onClick={() => handleUpdateTransaction(tx, 'Flagged')}
+                            >
+                              Flag
+                            </Button>
+                          )}
+                          {tx.status !== 'Reversed' && (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              icon={RotateCcw}
+                              loading={actionId === tx.id}
+                              onClick={() => handleUpdateTransaction(tx, 'Reversed')}
+                            >
+                              Reverse
+                            </Button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">Read-only ledger</span>
+                      )}
                     </td>
                   </tr>
                 ))
